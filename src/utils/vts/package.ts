@@ -19,6 +19,52 @@ function runtimeId(name: string) {
   return `${stem}_${(hash >>> 0).toString(16)}`;
 }
 
+function makeCommercialPendulum(
+  id: string,
+  name: string,
+  inputs: Array<{ id: string; weight: number; type: 'X' | 'Y' | 'Angle'; reflect?: boolean }>,
+  outputId: string,
+  scale: number,
+  vertexCount = 6,
+  mobility = 0.75,
+  delay = 0.39
+) {
+  const vertices = Array.from({ length: vertexCount }, (_, idx) => ({
+    Position: { X: 0, Y: idx * 8 },
+    Mobility: idx === 0 ? 0 : mobility,
+    Delay: idx === 0 ? 0 : delay,
+    Acceleration: idx === 0 ? 0 : 1.0,
+    Radius: idx === 0 ? 0 : 8,
+  }));
+  return {
+    dict: { Id: id, Name: name },
+    setting: {
+      Id: id,
+      Input: inputs.map((i) => ({
+        Source: { Target: 'Parameter', Id: i.id },
+        Weight: i.weight,
+        Type: i.type,
+        Reflect: Boolean(i.reflect),
+      })),
+      Output: [
+        {
+          Destination: { Target: 'Parameter', Id: outputId },
+          VertexIndex: Math.min(vertexCount - 1, 2),
+          Scale: scale,
+          Weight: 100,
+          Type: 'Angle' as const,
+          Reflect: false,
+        },
+      ],
+      Vertices: vertices,
+      Normalization: {
+        Position: { Minimum: -10, Default: 0, Maximum: 10 },
+        Angle: { Minimum: -10, Default: 0, Maximum: 10 },
+      },
+    },
+  };
+}
+
 function runtimePhysics(parts: CubismPackageInput['parts'], ids: Set<string>) {
   const physics = buildCubismPhysics3Json(parts);
   const settings = physics.PhysicsSettings.filter((s) => ids.has(s.Output[0].Destination.Id));
@@ -28,13 +74,110 @@ function runtimePhysics(parts: CubismPackageInput['parts'], ids: Set<string>) {
     setting.Input.push({ Source: { Target: 'Parameter', Id: 'ParamBodyAngleZ' }, Weight: 40, Type: 'Angle', Reflect: false });
     setting.Input = setting.Input.filter((input) => ids.has(input.Source.Id));
   }
+
+  const dict = physics.Meta.PhysicsDictionary.filter((entry) => settings.some((s) => s.Id === entry.Id));
+
+  // Commercial multi-pendulum physics calibrated to Aiduo 3.0 (mob=0.75, delay=0.39):
+  // Y-axis hair bounce, blink-reactive bunny ears, and glossy eye spring jiggle!
+  const extras: Array<ReturnType<typeof makeCommercialPendulum>> = [];
+  if (ids.has('ParamHairFrontY')) {
+    extras.push(
+      makeCommercialPendulum(
+        'PhysicsSetting_HairFrontY',
+        '前发 Y 摆动',
+        [
+          { id: 'ParamAngleY', weight: 35, type: 'X' },
+          { id: 'ParamBreath', weight: 20, type: 'X' },
+        ],
+        'ParamHairFrontY',
+        2.2,
+        6
+      )
+    );
+  }
+  if (ids.has('ParamHairBackY')) {
+    extras.push(
+      makeCommercialPendulum(
+        'PhysicsSetting_HairBackY',
+        '后发 Y 摆动',
+        [
+          { id: 'ParamAngleY', weight: 35, type: 'X' },
+          { id: 'ParamBreath', weight: 20, type: 'X' },
+        ],
+        'ParamHairBackY',
+        2.4,
+        6
+      )
+    );
+  }
+  if (ids.has('ParamEarL')) {
+    extras.push(
+      makeCommercialPendulum(
+        'PhysicsSetting_EarL',
+        '左耳物理(含眨眼联动)',
+        [
+          { id: 'ParamAngleX', weight: 15, type: 'X' },
+          { id: 'ParamAngleY', weight: 15, type: 'X' },
+          { id: 'ParamAngleZ', weight: 100, type: 'Angle' },
+          { id: 'ParamEyeLOpen', weight: 18, type: 'X' },
+        ],
+        'ParamEarL',
+        2.6,
+        8
+      )
+    );
+  }
+  if (ids.has('ParamEarR')) {
+    extras.push(
+      makeCommercialPendulum(
+        'PhysicsSetting_EarR',
+        '右耳物理(含眨眼联动)',
+        [
+          { id: 'ParamAngleX', weight: 15, type: 'X' },
+          { id: 'ParamAngleY', weight: 15, type: 'X' },
+          { id: 'ParamAngleZ', weight: 100, type: 'Angle' },
+          { id: 'ParamEyeROpen', weight: 18, type: 'X' },
+        ],
+        'ParamEarR',
+        2.6,
+        8
+      )
+    );
+  }
+  if (ids.has('ParamEyePhysics')) {
+    extras.push(
+      makeCommercialPendulum(
+        'PhysicsSetting_EyeJiggle',
+        '眼部果冻物理',
+        [
+          { id: 'ParamAngleX', weight: 12, type: 'X' },
+          { id: 'ParamAngleY', weight: 12, type: 'X' },
+          { id: 'ParamAngleZ', weight: 70, type: 'Angle' },
+          { id: 'ParamEyeLOpen', weight: 22, type: 'X' },
+          { id: 'ParamEyeROpen', weight: 22, type: 'X' },
+        ],
+        'ParamEyePhysics',
+        1.8,
+        6
+      )
+    );
+  }
+
+  for (const ex of extras) {
+    ex.setting.Input = ex.setting.Input.filter((input) => ids.has(input.Source.Id));
+    if (ex.setting.Input.length > 0) {
+      settings.push(ex.setting);
+      dict.push(ex.dict);
+    }
+  }
+
   physics.PhysicsSettings = settings;
   Object.assign(physics.Meta, {
     PhysicsSettingCount: settings.length,
     TotalInputCount: settings.reduce((sum, s) => sum + s.Input.length, 0),
     TotalOutputCount: settings.reduce((sum, s) => sum + s.Output.length, 0),
     VertexCount: settings.reduce((sum, s) => sum + s.Vertices.length, 0),
-    PhysicsDictionary: physics.Meta.PhysicsDictionary.filter((entry) => settings.some((s) => s.Id === entry.Id)),
+    PhysicsDictionary: dict,
   });
   return physics;
 }

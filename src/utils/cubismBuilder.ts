@@ -53,7 +53,19 @@ const CUBISM_ROLE_MAP: Partial<Record<PartRole, RoleCubismSpec>> = {
   back_hair: {
     group: 'Hair_Back',
     layerName: 'Hair_Back_Main',
-    templateTarget: 'PartHairBack (后发/兽耳/背饰)',
+    templateTarget: 'PartHairBack (后发/背饰)',
+  },
+  animal_ear_l: {
+    group: 'Hair_Back',
+    subGroup: 'Ears',
+    layerName: 'AnimalEar_R',
+    templateTarget: 'PartEarR (画面左兽耳/兔耳)',
+  },
+  animal_ear_r: {
+    group: 'Hair_Back',
+    subGroup: 'Ears',
+    layerName: 'AnimalEar_L',
+    templateTarget: 'PartEarL (画面右兽耳/兔耳)',
   },
   twin_tail_l: {
     group: 'Hair_Side',
@@ -70,6 +82,40 @@ const CUBISM_ROLE_MAP: Partial<Record<PartRole, RoleCubismSpec>> = {
     layerName: 'Skirt_Back',
     templateTarget: 'PartBody (后裙摆)',
   },
+  body_base: {
+    group: 'Body',
+    layerName: 'Body_Base',
+    templateTarget: 'PartBody (完整素体基座)',
+  },
+  neck: {
+    group: 'Body',
+    layerName: 'Neck_Plug',
+    templateTarget: 'PartNeck (加长防裂脖颈插销)',
+  },
+  arm_l: {
+    group: 'Body',
+    subGroup: 'Arms',
+    layerName: 'Arm_R',
+    templateTarget: 'PartArmR (完整独立右臂/画面左)',
+  },
+  arm_r: {
+    group: 'Body',
+    subGroup: 'Arms',
+    layerName: 'Arm_L',
+    templateTarget: 'PartArmL (完整独立左臂/画面右)',
+  },
+  outfit_inner: {
+    group: 'Body',
+    subGroup: 'Outfit',
+    layerName: 'Outfit_Inner',
+    templateTarget: 'PartOutfitInner (完整内层打底衣)',
+  },
+  outfit_outer: {
+    group: 'Body',
+    subGroup: 'Outfit',
+    layerName: 'Outfit_Outer',
+    templateTarget: 'PartOutfitOuter (完整外层服装/飞袖)',
+  },
   body: {
     group: 'Body',
     layerName: 'Body_Outfit',
@@ -85,6 +131,23 @@ const CUBISM_ROLE_MAP: Partial<Record<PartRole, RoleCubismSpec>> = {
     layerName: 'Face_Skin',
     templateTarget: 'PartFace (脸部轮廓基底)',
   },
+  nose: {
+    group: 'Face',
+    layerName: 'Nose_3D',
+    templateTarget: 'PartNose (立体鼻影/鼻尖)',
+  },
+  eye_sclera_l: {
+    group: 'Face',
+    subGroup: 'Eye_R',
+    layerName: 'Eye_R_Sclera',
+    templateTarget: 'PartEyeScleraR (眼白裁剪腔体)',
+  },
+  eye_iris_l: {
+    group: 'Face',
+    subGroup: 'Eye_R',
+    layerName: 'Eye_R_Iris',
+    templateTarget: 'PartEyeIrisR (虹膜底)',
+  },
   eye_l: {
     group: 'Face',
     subGroup: 'Eye_R',
@@ -96,6 +159,36 @@ const CUBISM_ROLE_MAP: Partial<Record<PartRole, RoleCubismSpec>> = {
     subGroup: 'Eye_R',
     layerName: 'Eye_R_Pupil',
     templateTarget: 'PartEyeBallR (角色右瞳孔)',
+  },
+  eye_highlight_inner_l: {
+    group: 'Face',
+    subGroup: 'Eye_R',
+    layerName: 'Eye_R_HL_Inner',
+    templateTarget: 'PartEyeInnerHLR (内高光/眼白裁剪)',
+  },
+  eye_highlight_outer_l: {
+    group: 'Face',
+    subGroup: 'Eye_R',
+    layerName: 'Eye_R_HL_Outer',
+    templateTarget: 'PartEyeOuterHLR (悬浮外高光/不裁剪)',
+  },
+  eye_lash_l: {
+    group: 'Face',
+    subGroup: 'Eye_R',
+    layerName: 'Eye_R_Lash',
+    templateTarget: 'PartEyeLashR (独立睫毛)',
+  },
+  eye_sclera_r: {
+    group: 'Face',
+    subGroup: 'Eye_L',
+    layerName: 'Eye_L_Sclera',
+    templateTarget: 'PartEyeScleraL (眼白裁剪腔体)',
+  },
+  eye_iris_r: {
+    group: 'Face',
+    subGroup: 'Eye_L',
+    layerName: 'Eye_L_Iris',
+    templateTarget: 'PartEyeIrisL (虹膜底)',
   },
   eye_r: {
     group: 'Face',
@@ -109,11 +202,59 @@ const CUBISM_ROLE_MAP: Partial<Record<PartRole, RoleCubismSpec>> = {
     layerName: 'Eye_L_Pupil',
     templateTarget: 'PartEyeBallL (角色左瞳孔)',
   },
+  eye_highlight_inner_r: {
+    group: 'Face',
+    subGroup: 'Eye_L',
+    layerName: 'Eye_L_HL_Inner',
+    templateTarget: 'PartEyeInnerHLL (内高光/眼白裁剪)',
+  },
+  eye_highlight_outer_r: {
+    group: 'Face',
+    subGroup: 'Eye_L',
+    layerName: 'Eye_L_HL_Outer',
+    templateTarget: 'PartEyeOuterHLL (悬浮外高光/不裁剪)',
+  },
+  eye_lash_r: {
+    group: 'Face',
+    subGroup: 'Eye_L',
+    layerName: 'Eye_L_Lash',
+    templateTarget: 'PartEyeLashL (独立睫毛)',
+  },
   eye_closed: {
     group: 'Face',
     layerName: 'Eye_Closed_Ref',
     templateTarget: '闭眼参考层 (可在 ParamEyeL/ROpen=0 关键帧参考或直接切换显隐)',
     referenceHidden: true,
+  },
+  mouth_cavity: {
+    group: 'Face',
+    subGroup: 'Mouth',
+    layerName: 'Mouth_Cavity',
+    templateTarget: 'PartMouthCavity (口腔腔体蒙版)',
+  },
+  mouth_teeth: {
+    group: 'Face',
+    subGroup: 'Mouth',
+    layerName: 'Mouth_Teeth',
+    templateTarget: 'PartMouthTeeth (牙齿，裁剪于口腔)',
+  },
+  mouth_tongue: {
+    group: 'Face',
+    subGroup: 'Mouth',
+    layerName: 'Mouth_Tongue',
+    templateTarget: 'PartMouthTongue (舌头，裁剪于口腔)',
+  },
+  mouth_lip_upper: {
+    group: 'Face',
+    subGroup: 'Mouth',
+    layerName: 'Mouth_Lip_Upper',
+    templateTarget: 'PartMouthLipUpper (上嘴唇)',
+  },
+  mouth_lip_lower: {
+    group: 'Face',
+    subGroup: 'Mouth',
+    layerName: 'Mouth_Lip_Lower',
+    templateTarget: 'PartMouthLipLower (下嘴唇)',
   },
   mouth: {
     group: 'Face',
@@ -134,10 +275,42 @@ const CUBISM_ROLE_MAP: Partial<Record<PartRole, RoleCubismSpec>> = {
     layerName: 'Brows',
     templateTarget: 'PartBrow (双眉，ParamBrowLY/RY)',
   },
+  hair_crown: {
+    group: 'Hair_Front',
+    layerName: 'Hair_Crown_Cap',
+    templateTarget: 'PartHairCrown (后脑勺/头顶发包，低头锁死防拉伸)',
+  },
+  side_hair_l: {
+    group: 'Hair_Front',
+    subGroup: 'Side_Hair',
+    layerName: 'Side_Hair_R',
+    templateTarget: 'PartSideHairR (前两边/鬓角/垂发-画面左)',
+  },
+  side_hair_r: {
+    group: 'Hair_Front',
+    subGroup: 'Side_Hair',
+    layerName: 'Side_Hair_L',
+    templateTarget: 'PartSideHairL (前两边/鬓角/垂发-画面右)',
+  },
   front_hair: {
     group: 'Hair_Front',
     layerName: 'Hair_Front_Bangs',
-    templateTarget: 'PartHairFront (前刘海/鬓角/头饰)',
+    templateTarget: 'PartHairFront (前中发/中刘海)',
+  },
+  headpiece: {
+    group: 'Accessories',
+    layerName: 'Headpiece_Bow',
+    templateTarget: 'PartHeadpiece (刘海蝴蝶结/额饰独立物体)',
+  },
+  hairpin: {
+    group: 'Accessories',
+    layerName: 'Hairpin',
+    templateTarget: 'PartHairpin (侧发夹独立物体)',
+  },
+  ahoge: {
+    group: 'Accessories',
+    layerName: 'Ahoge_Halo',
+    templateTarget: 'PartAhoge (呆毛/头顶光环独立物体)',
   },
   accessory: {
     group: 'Hair_Front',

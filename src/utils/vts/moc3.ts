@@ -20,6 +20,8 @@ export interface ArtMesh extends KeyedGeometry {
   opacity: number[];
   /** Optional per-keyform draw orders (defaults to static base order `100 + index`). */
   drawOrder?: number[];
+  /** Live2D Cubism blend mode (normal = 0x04, additive/加算 = 0x05, multiply/乘算 = 0x06). */
+  blendMode?: 'normal' | 'additive' | 'multiply';
   mask: number;
 }
 
@@ -115,7 +117,8 @@ export function writeMoc3({ width, height, parameters, meshes, warps }: RuntimeR
     sequence(n, n), integers(starts(meshes.map((mesh) => mesh.frames.length))),
     integers(meshes.map((mesh) => mesh.frames.length)), repeat(n, 1), repeat(n, 1), sequence(n),
     integers(meshes.map((mesh) => mesh.parent)), integers(meshes.map((mesh) => mesh.texture)),
-    new Uint8Array(n).fill(4), integers(meshes.map((mesh) => mesh.uv.length / 2)),
+    Uint8Array.from(meshes, (mesh) => 4 | (mesh.blendMode === 'multiply' ? 2 : mesh.blendMode === 'additive' ? 1 : 0)),
+    integers(meshes.map((mesh) => mesh.uv.length / 2)),
     integers(starts(meshes.map((mesh) => mesh.uv.length))),
     integers(starts(meshes.map((mesh) => mesh.indices.length))),
     integers(meshes.map((mesh) => mesh.indices.length)), integers(starts(maskCounts)), integers(maskCounts),

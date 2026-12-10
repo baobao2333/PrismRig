@@ -414,3 +414,257 @@ test('continuous ±45° rig creates independent WarpEyeL, WarpEyeR, WarpMouth wi
     }
   }
 });
+
+test('commercial calibration (Aiduo 3.0 standard): ±30° default yaw, strict sY=1.000 on yaw, parallax ladder, asymmetric pitch & multi-pendulum physics', async () => {
+  const width = 256;
+  const height = 256;
+  const lm = normalizeLandmarks();
+  const makeOval = (cxNorm: number, cyNorm: number, rxNorm: number, ryNorm: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    const cx = cxNorm * width;
+    const cy = cyNorm * height;
+    const rx = rxNorm * width;
+    const ry = ryNorm * height;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const dx = (x - cx) / rx;
+        const dy = (y - cy) / ry;
+        if (dx * dx + dy * dy <= 1) {
+          const i = (y * width + x) * 4;
+          rgba[i] = 240;
+          rgba[i + 1] = 205;
+          rgba[i + 2] = 200;
+          rgba[i + 3] = 255;
+        }
+      }
+    }
+    return rgba;
+  };
+
+  const headRgba = makeOval(lm.headCenter.x, lm.headCenter.y, lm.faceRadius.rx * 1.15, lm.faceRadius.ry * 1.25);
+  const frontHairRgba = makeOval(lm.headCenter.x, lm.headCenter.y - lm.faceRadius.ry * 0.45, lm.faceRadius.rx * 1.35, lm.faceRadius.ry * 0.95);
+  // Add tall left & right ears on back_hair above crown so subparts extracts bunny_ear_l / bunny_ear_r
+  const backHairRgba = makeOval(lm.headCenter.x, lm.headCenter.y, 0.2, 0.25);
+  const paintEar = (cxNorm: number, cyNorm: number, rxNorm: number, ryNorm: number) => {
+    const ear = makeOval(cxNorm, cyNorm, rxNorm, ryNorm);
+    for (let i = 0; i < ear.length; i += 4) {
+      if (ear[i + 3] > 0) {
+        backHairRgba[i] = ear[i];
+        backHairRgba[i + 1] = ear[i + 1];
+        backHairRgba[i + 2] = ear[i + 2];
+        backHairRgba[i + 3] = 255;
+      }
+    }
+  };
+  paintEar(lm.headCenter.x - lm.faceRadius.rx * 0.85, lm.headCenter.y - lm.faceRadius.ry * 1.75, 0.045, 0.11);
+  paintEar(lm.headCenter.x + lm.faceRadius.rx * 0.85, lm.headCenter.y - lm.faceRadius.ry * 1.75, 0.045, 0.11);
+  const parts: CubismPartSource[] = [
+    { id: 'back', name: 'Back', role: 'back_hair', zIndex: 10, rgba: backHairRgba },
+    { id: 'back_ear_l', name: 'EarL', role: 'back_hair', zIndex: 11, rgba: makeOval(lm.headCenter.x - lm.faceRadius.rx * 0.85, lm.headCenter.y - lm.faceRadius.ry * 1.6, 0.04, 0.09) },
+    { id: 'back_ear_r', name: 'EarR', role: 'back_hair', zIndex: 12, rgba: makeOval(lm.headCenter.x + lm.faceRadius.rx * 0.85, lm.headCenter.y - lm.faceRadius.ry * 1.6, 0.04, 0.09) },
+    { id: 'body', name: 'Body', role: 'body', zIndex: 25, rgba: makeOval(0.5, 0.7, 0.2, 0.25) },
+    { id: 'head', name: 'Head', role: 'head_base', zIndex: 40, rgba: headRgba },
+    { id: 'eye_l', name: 'EyeL', role: 'eye_l', zIndex: 50, rgba: makeOval(lm.leftEye.x, lm.leftEye.y, 0.04, 0.025) },
+    { id: 'eye_r', name: 'EyeR', role: 'eye_r', zIndex: 51, rgba: makeOval(lm.rightEye.x, lm.rightEye.y, 0.04, 0.025) },
+    { id: 'eye_closed', name: 'Closed', role: 'eye_closed', zIndex: 54, rgba: makeOval(lm.headCenter.x, lm.leftEye.y, 0.12, 0.02) },
+    { id: 'mouth', name: 'Mouth', role: 'mouth', zIndex: 56, rgba: makeOval(lm.mouth.x, lm.mouth.y, 0.03, 0.015) },
+    { id: 'front', name: 'Front', role: 'front_hair', zIndex: 70, rgba: frontHairRgba },
+  ];
+
+  const model = { name: 'CommercialRigTest', width, height, landmarks: lm, parts };
+  const layers = visibleLayers(model, lm);
+  const { tiles, size } = packAtlas(layers);
+  const rig = buildRuntimeRig(width, height, lm, tiles, size);
+
+  // 1. Default commercial portrait yaw keys: [-30, -3, 0, 3, 30]
+  const angleX = rig.parameters.find((p) => p.id === 'ParamAngleX')!;
+  assert.deepEqual(angleX.keys, [-30, -3, 0, 3, 30]);
+
+  // Helper to evaluate a warp's bounding centroid & height at a given (ax, ay) combo
+  const measureWarp = (warpId: string, axTarget: number, ayTarget: number) => {
+    const warp = rig.warps.find((w) => w.id === warpId)!;
+    assert.ok(warp, `Expected warp ${warpId}`);
+    const combos = warp.axes.map((a) => a.keys);
+    const strides = combos.map((_, i) =>
+      combos.slice(0, i).reduce((acc, ks) => acc * ks.length, 1)
+    );
+    let fi = 0;
+    for (let i = 0; i < warp.axes.length; i++) {
+      const id = warp.axes[i].id;
+      const target = id === 'ParamAngleX' ? axTarget : id === 'ParamAngleY' ? ayTarget : 0;
+      const ki = warp.axes[i].keys.indexOf(target);
+      assert.ok(ki >= 0, `${warpId} missing key ${target} on ${id}`);
+      fi += ki * strides[i];
+    }
+    const f = warp.frames[fi];
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < f.length; i += 2) {
+      if (f[i] < minX) minX = f[i];
+      if (f[i] > maxX) maxX = f[i];
+      if (f[i + 1] < minY) minY = f[i + 1];
+      if (f[i + 1] > maxY) maxY = f[i + 1];
+    }
+    return { cx: (minX + maxX) * 0.5, cy: (minY + maxY) * 0.5, h: maxY - minY, w: maxX - minX };
+  };
+
+  // 2. Strict sY === 1.000 on pure yaw (ax = +30, ay = 0) for WarpEyeL, WarpEyeR, WarpMouth
+  for (const id of ['WarpEyeL', 'WarpEyeR', 'WarpMouth']) {
+    const neutral = measureWarp(id, 0, 0);
+    const yaw30 = measureWarp(id, 30, 0);
+    const sY = yaw30.h / neutral.h;
+    assert.ok(Math.abs(sY - 1) < 1e-4, `${id} must preserve sY=1.000 on pure yaw (got ${sY})`);
+  }
+
+  // 3. Commercial horizontal parallax ladder at ax = +30: Mouth > Eyes avg > 0 > Back Hair
+  const dxMouth = measureWarp('WarpMouth', 30, 0).cx - measureWarp('WarpMouth', 0, 0).cx;
+  const dxEyeL = measureWarp('WarpEyeL', 30, 0).cx - measureWarp('WarpEyeL', 0, 0).cx;
+  const dxEyeR = measureWarp('WarpEyeR', 30, 0).cx - measureWarp('WarpEyeR', 0, 0).cx;
+  const dxEyeAvg = (dxEyeL + dxEyeR) * 0.5;
+  const dxBack = measureWarp('WarpDepthBack', 30, 0).cx - measureWarp('WarpDepthBack', 0, 0).cx;
+  assert.ok(dxMouth > dxEyeAvg, `Mouth parallax (${dxMouth}) should exceed eyes avg (${dxEyeAvg})`);
+  assert.ok(dxEyeAvg > 0, `Eyes parallax (${dxEyeAvg}) should be positive on +30° yaw`);
+  assert.ok(dxBack < 0, `Back hair parallax (${dxBack}) should counter-shift negatively on +30° yaw`);
+
+  // 4. Commercial asymmetric pitch: look-down (ay = -30) must be > 2x stronger than look-up (ay = +30)
+  const eyeNeutralY = measureWarp('WarpEyeL', 0, 0).cy;
+  const eyeUpDy = Math.abs(measureWarp('WarpEyeL', 0, 30).cy - eyeNeutralY);
+  const eyeDownDy = Math.abs(measureWarp('WarpEyeL', 0, -30).cy - eyeNeutralY);
+  assert.ok(eyeDownDy > eyeUpDy * 2.0, `Look-down (${eyeDownDy}) must exceed 2x look-up (${eyeUpDy})`);
+
+  // 5. Multi-pendulum commercial physics3.json: HairFrontY, HairBackY, EarL/R (with blink input), EyePhysics
+  const encodePng = async (rgba: Uint8ClampedArray<ArrayBuffer>, sizePx: number) => {
+    const png = new PNG({ width: sizePx, height: sizePx });
+    png.data = Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+    return new Uint8Array(PNG.sync.write(png));
+  };
+  const vts = await buildVtsPackage(model, encodePng);
+  const physicsEntry = vts.zip.file(`${vts.modelId}/${vts.modelId}.physics3.json`);
+  assert.ok(physicsEntry, 'Expected physics3.json in VTS package');
+  const physics = JSON.parse(await physicsEntry.async('string'));
+  const settings = physics.PhysicsSettings as Array<{
+    Id: string;
+    Input: Array<{ Source: { Id: string } }>;
+    Output: Array<{ Destination: { Id: string } }>;
+    Vertices: unknown[];
+  }>;
+  const byDest = (paramId: string) =>
+    settings.find((s) => s.Output.some((o) => o.Destination.Id === paramId));
+
+  assert.ok(byDest('ParamHairFrontY'), 'Expected vertical front-hair physics setting');
+  assert.ok(byDest('ParamHairBackY'), 'Expected vertical back-hair physics setting');
+  const earL = byDest('ParamEarL');
+  const earR = byDest('ParamEarR');
+  assert.ok(earL && earR, 'Expected independent EarL and EarR physics settings');
+  assert.ok(
+    earL.Input.some((inp) => inp.Source.Id === 'ParamEyeLOpen'),
+    'EarL physics must react to ParamEyeLOpen blink input'
+  );
+  assert.ok(
+    earR.Input.some((inp) => inp.Source.Id === 'ParamEyeROpen'),
+    'EarR physics must react to ParamEyeROpen blink input'
+  );
+  const eyePhys = byDest('ParamEyePhysics');
+  assert.ok(eyePhys, 'Expected glossy eye jiggle physics setting (ParamEyePhysics)');
+  assert.ok(eyePhys.Vertices.length >= 6, 'Commercial eye physics should use multi-vertex pendulum');
+});
+
+test('commercial object-based splitting, Cubism Multiply (0x06) shadows, zero-stretch hair crown/headpiece, and neck plug', async () => {
+  const width = 256;
+  const height = 256;
+  const lm = normalizeLandmarks();
+  const makeOval = (cxNorm: number, cyNorm: number, rxNorm: number, ryNorm: number, r = 245, g = 190, b = 220) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    const cx = cxNorm * width;
+    const cy = cyNorm * height;
+    const rx = rxNorm * width;
+    const ry = ryNorm * height;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const dx = (x - cx) / rx;
+        const dy = (y - cy) / ry;
+        if (dx * dx + dy * dy <= 1) {
+          const i = (y * width + x) * 4;
+          rgba[i] = r;
+          rgba[i + 1] = g;
+          rgba[i + 2] = b;
+          rgba[i + 3] = 255;
+        }
+      }
+    }
+    return rgba;
+  };
+
+  // Paint a synthetic portrait front_hair with a crisp white forehead bow + dark eye with bright catchlight dot
+  const frontHairRgba = makeOval(lm.headCenter.x, lm.headCenter.y - lm.faceRadius.ry * 0.45, lm.faceRadius.rx * 1.25, lm.faceRadius.ry * 1.15, 250, 200, 230);
+  // Paint white forehead headband across upper forehead
+  const bowY0 = Math.round((lm.headCenter.y - lm.faceRadius.ry * 1.15) * height);
+  const bowY1 = Math.round((lm.headCenter.y - lm.faceRadius.ry * 0.92) * height);
+  const bowX0 = Math.round((lm.headCenter.x - lm.faceRadius.rx * 0.55) * width);
+  const bowX1 = Math.round((lm.headCenter.x + lm.faceRadius.rx * 0.55) * width);
+  for (let y = bowY0; y <= bowY1; y++) {
+    for (let x = bowX0; x <= bowX1; x++) {
+      const i = (y * width + x) * 4;
+      frontHairRgba[i] = 252;
+      frontHairRgba[i + 1] = 252;
+      frontHairRgba[i + 2] = 252;
+      frontHairRgba[i + 3] = 255;
+    }
+  }
+  // Paint colored iris with a crisp bright white floating outer catchlight dot
+  const eyeLRgba = makeOval(lm.leftEye.x, lm.leftEye.y, 0.055, 0.045, 220, 70, 120);
+  const hlCx = Math.round(lm.leftEye.x * width) - 2;
+  const hlCy = Math.round(lm.leftEye.y * height) - 2;
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const i = ((hlCy + dy) * width + (hlCx + dx)) * 4;
+      eyeLRgba[i] = 255;
+      eyeLRgba[i + 1] = 255;
+      eyeLRgba[i + 2] = 255;
+      eyeLRgba[i + 3] = 255;
+    }
+  }
+
+  const parts: CubismPartSource[] = [
+    { id: 'back', name: 'Back', role: 'back_hair', zIndex: 10, rgba: makeOval(lm.headCenter.x, lm.headCenter.y, 0.2, 0.25, 240, 185, 215) },
+    { id: 'neck', name: 'Neck', role: 'neck', zIndex: 22, rgba: makeOval(lm.headPivot.x, lm.headPivot.y, 0.05, 0.12, 250, 225, 215) },
+    { id: 'body', name: 'Body', role: 'body', zIndex: 25, rgba: makeOval(0.5, 0.72, 0.2, 0.22, 240, 240, 248) },
+    { id: 'head', name: 'Head', role: 'head_base', zIndex: 40, rgba: makeOval(lm.headCenter.x, lm.headCenter.y, lm.faceRadius.rx * 1.1, lm.faceRadius.ry * 1.2, 252, 232, 226) },
+    { id: 'eye_l', name: 'EyeL', role: 'eye_l', zIndex: 50, rgba: eyeLRgba },
+    { id: 'eye_r', name: 'EyeR', role: 'eye_r', zIndex: 51, rgba: makeOval(lm.rightEye.x, lm.rightEye.y, 0.055, 0.045, 220, 170, 60) },
+    { id: 'mouth', name: 'Mouth', role: 'mouth', zIndex: 56, rgba: makeOval(lm.mouth.x, lm.mouth.y, 0.03, 0.015, 200, 100, 110) },
+    { id: 'front', name: 'Front', role: 'front_hair', zIndex: 70, rgba: frontHairRgba },
+  ];
+
+  const encodePng = async (rgba: Uint8ClampedArray<ArrayBuffer>, sizePx: number) => {
+    const png = new PNG({ width: sizePx, height: sizePx });
+    png.data = Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+    return new Uint8Array(PNG.sync.write(png));
+  };
+  const vts = await buildVtsPackage({ name: 'CommercialObjectsTest', width, height, landmarks: lm, parts }, encodePng);
+  const mocEntry = vts.zip.file(`${vts.modelId}/${vts.modelId}.moc3`)!;
+  assert.ok(mocEntry, 'Expected .moc3 in VTS package');
+  const mocBuf = Buffer.from(await mocEntry.async('uint8array'));
+
+  // Verify Cubism MOC3 section 42 (drawFlags): hair_cast_shadow MUST have 0x06 (Multiply/乘算 + DoubleSided)!
+  const sec = (i: number) => mocBuf.readUInt32LE(64 + i * 4);
+  const nMesh = mocBuf.readInt32LE(sec(0) + 4 * 4);
+  const str64 = (s: number, idx: number) => {
+    const a = sec(s) + idx * 64;
+    let b = a;
+    while (b < a + 64 && mocBuf[b] !== 0) b++;
+    return mocBuf.toString('utf8', a, b);
+  };
+  const meshIds = Array.from({ length: nMesh }, (_, m) => str64(33, m));
+  const meshFlags = Array.from({ length: nMesh }, (_, m) => mocBuf.readUInt8(sec(42) + m));
+
+  const shadowIdx = meshIds.findIndex((id) => id.includes('hair_cast_shadow'));
+  assert.ok(shadowIdx >= 0, 'Expected synthesized front_hair cast shadow mesh');
+  assert.equal(meshFlags[shadowIdx], 0x06, 'Cast shadow must use Cubism Multiply (乘算 = 0x06) drawFlag');
+
+  // Verify discrete objects were extracted: hair_crown, side_hair_l/r, headpiece, floating eye_highlight_outer_l, and WarpNeck
+  assert.ok(meshIds.some((id) => id.includes('hair_crown')), 'Expected locked hair_crown object');
+  assert.ok(meshIds.some((id) => id.includes('side_hair_l')), 'Expected lineart-traced side_hair_l object');
+  assert.ok(meshIds.some((id) => id.includes('headpiece')), 'Expected discrete headpiece (bow) object');
+  assert.ok(meshIds.some((id) => id.includes('eye_highlight_outer_l')), 'Expected floating outer eye highlight object');
+  assert.ok(meshIds.some((id) => id.includes('_neck')), 'Expected seam-filling neck plug mesh');
+});

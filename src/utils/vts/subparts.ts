@@ -128,6 +128,10 @@ function synthesizeHairCastShadow(
     }
   }
   const rgba = createBlank(width, height);
+  // Multiply (乘算/正片叠底) shadow color: soft warm mauve tint that darkens skin cleanly without muddy grey
+  const mr = Math.min(255, Math.max(175, Math.round(sr * 1.06)));
+  const mg = Math.min(255, Math.max(155, Math.round(sg * 1.04)));
+  const mb = Math.min(255, Math.max(175, Math.round(sb * 1.08)));
   for (let x = 0; x < roiW; x++) {
     let acc = 0;
     let cnt = 0;
@@ -136,10 +140,10 @@ function synthesizeHairCastShadow(
       const blurred = acc / cnt;
       if (blurred > 0.03) {
         const idx = ((y0 + y) * width + (x0 + x)) * 4;
-        rgba[idx] = sr;
-        rgba[idx + 1] = sg;
-        rgba[idx + 2] = sb;
-        rgba[idx + 3] = Math.round(Math.min(1, blurred) * 92); // soft translucent anime cast shadow
+        rgba[idx] = mr;
+        rgba[idx + 1] = mg;
+        rgba[idx + 2] = mb;
+        rgba[idx + 3] = Math.round(Math.min(1, blurred) * 108); // soft multiply-blended cast shadow
       }
       if (y + rad + 1 < roiH) { acc += alphaB[(y + rad + 1) * roiW + x]; cnt++; }
       if (y - rad >= 0) { acc -= alphaB[(y - rad) * roiW + x]; cnt--; }
@@ -645,10 +649,882 @@ function synthesizeColorMatchedNoseParts(
 }
 
 /**
- * Automatically decomposes front-view layers into finer 3D volumetric sub-parts
- * (independent left/right bunny ears, floating halo, human ears, and color-matched 3D nose)
- * using 100% original front pixels (zero color shift, zero crossfade popping).
+ * Commercial Object-Based Front-Hair Decomposer (aligned directly with Aiduo 3.0's
+ * real Cubism object hierarchy: 头顶 + 前中发 + 前两边L/R & 下两L/R + 刘海蝴蝶结 + 发夹 + 呆毛/光环):
+ *   1. Discrete physical accessories (`headpiece` / 刘海蝴蝶结 & `hairpin` / 发夹) are extracted by
+ *      connected-component + achromatic/non-hair color segmentation with crisp outlines — NEVER
+ *      merged into hair or cut by blind coordinate boxes!
+ *   2. Hair behind lifted accessories is cleanly reconstructed via hair-color-guided directional
+ *      diffusion inpainting (along vertical hair flow) so zero ghosting or holes ever appear.
+ *   3. `前中发` (center bangs) vs `前两边L/R + 下两L/R` (left/right side framing locks & dangling chin curls)
+ *      are split by **Dynamic-Programming Minimum-Luminance Lineart Seam Tracing** starting from the
+ *      exact inner-cheek silhouette arches and following the ACTUAL drawn dark hair strand strokes!
+ *   4. `头顶` (`hair_crown`) forms a solid underlying skull dome behind the bangs so pitch-down glides
+ *      all foreground hair pieces rigidly (sY = 1.000, ZERO vertical stretching, ZERO gaps!).
  */
+function splitFrontHairCommercial(
+  bangsInput: CubismPartSource,
+  width: number,
+  height: number,
+  lm: AvatarLandmarks
+): {
+  crown?: CubismPartSource;
+  sideL?: CubismPartSource;
+  sideR?: CubismPartSource;
+  bangs: CubismPartSource;
+  headpiece?: CubismPartSource;
+  hairpinL?: CubismPartSource;
+  hairpinR?: CubismPartSource;
+} {
+  const cx = lm.headCenter.x * width;
+  const cy = lm.headCenter.y * height;
+  const rx = Math.max(8, lm.faceRadius.rx * width);
+  const ry = Math.max(8, lm.faceRadius.ry * height);
+  const browY = lm.leftBrow.y * height;
+  const eyeY = lm.leftEye.y * height;
+  const src = bangsInput.rgba;
+
+  // Measure opaque bounds and per-row horizontal extent of front_hair
+  let topY = height;
+  let botY = 0;
+  let minXAll = width;
+  let maxXAll = 0;
+  const rowMinX = new Int32Array(height).fill(width);
+  const rowMaxX = new Int32Array(height).fill(-1);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (src[(y * width + x) * 4 + 3] > 20) {
+        if (y < topY) topY = y;
+        if (y > botY) botY = y;
+        if (x < minXAll) minXAll = x;
+        if (x > maxXAll) maxXAll = x;
+        if (x < rowMinX[y]) rowMinX[y] = x;
+        if (x > rowMaxX[y]) rowMaxX[y] = x;
+      }
+    }
+  }
+
+  // Only split genuine anime front-hair portraits with sufficient crown height & width
+  if (topY >= browY - 0.35 * ry || cy - topY < 0.9 * ry || maxXAll - minXAll < 1.35 * rx) {
+    return { bangs: bangsInput };
+  }
+
+  // 1. Sample dominant hair color (excluding dark lineart and bright desaturated accessories)
+  const rSamples: number[] = [];
+  const gSamples: number[] = [];
+  const bSamples: number[] = [];
+  for (let y = topY + 2; y <= Math.min(height - 1, Math.round(eyeY + 0.4 * ry)); y += 2) {
+    for (let x = Math.max(0, Math.round(cx - 1.2 * rx)); x <= Math.min(width - 1, Math.round(cx + 1.2 * rx)); x += 2) {
+      const idx = (y * width + x) * 4;
+      if (src[idx + 3] < 200) continue;
+      const r = src[idx], g = src[idx + 1], b = src[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      if (lum > 115 && !(lum > 212 && sat < 24)) {
+        rSamples.push(r);
+        gSamples.push(g);
+        bSamples.push(b);
+      }
+    }
+  }
+  const median = (arr: number[], fallback: number) => {
+    if (arr.length === 0) return fallback;
+    arr.sort((a, b) => a - b);
+    return arr[Math.floor(arr.length * 0.5)];
+  };
+  const domR = median(rSamples, 246);
+  const domG = median(gSamples, 194);
+  const domB = median(bSamples, 224);
+  const domSat = Math.max(domR, domG, domB) - Math.min(domR, domG, domB);
+
+  // 2. Object-based Connected-Component extraction of discrete non-hair accessories (headpiece/bow & hairpins)
+  const xMinRoi = Math.max(1, minXAll);
+  const xMaxRoi = Math.min(width - 2, maxXAll);
+  const yMaxRoi = Math.min(height - 2, Math.min(botY, Math.round(eyeY + 1.6 * ry)));
+  const ornSeed = new Uint8Array(width * height);
+  if (domSat >= 18) {
+    for (let y = topY; y <= yMaxRoi; y++) {
+      for (let x = xMinRoi; x <= xMaxRoi; x++) {
+        const p = y * width + x;
+        const i = p * 4;
+        if (src[i + 3] < 120) continue;
+        const r = src[i], g = src[i + 1], b = src[i + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        const dDom = Math.hypot(r - domR, g - domG, b - domB);
+        if (lum > 195 && sat < Math.min(18, domSat * 0.44) && Math.abs(r - g) < 12 && dDom > 24) {
+          ornSeed[p] = 1;
+        }
+      }
+    }
+  }
+
+  // Disconnect thin vertical specular hair-shine streaks (< 16px wide below upper forehead) so they never merge into bow!
+  const ornFiltered = new Uint8Array(ornSeed);
+  const shineCutY = Math.round(cy - 0.92 * ry);
+  for (let y = shineCutY; y <= yMaxRoi; y++) {
+    let x = xMinRoi;
+    while (x <= xMaxRoi) {
+      if (!ornSeed[y * width + x]) {
+        x++;
+        continue;
+      }
+      const start = x;
+      while (x <= xMaxRoi && ornSeed[y * width + x]) x++;
+      const runLen = x - start;
+      const midU = ((start + x) * 0.5 - cx) / rx;
+      if (runLen < 18 && Math.abs(midU) < 0.48) {
+        for (let k = start; k < x; k++) ornFiltered[y * width + k] = 0;
+      }
+    }
+  }
+
+  // Bridge 2px internal fold lines + include 2px dark/grey accessory outline rim
+  const ornClosed = new Uint8Array(ornFiltered);
+  for (let y = Math.max(2, topY); y <= yMaxRoi - 2; y++) {
+    for (let x = Math.max(2, xMinRoi); x <= xMaxRoi - 2; x++) {
+      const p = y * width + x;
+      if (ornClosed[p] || src[p * 4 + 3] < 60) continue;
+      const horiz = (ornFiltered[p - 1] || ornFiltered[p - 2]) && (ornFiltered[p + 1] || ornFiltered[p + 2]);
+      const vert =
+        (ornFiltered[p - width] || ornFiltered[p - 2 * width]) &&
+        (ornFiltered[p + width] || ornFiltered[p + 2 * width]);
+      if (horiz || vert) ornClosed[p] = 1;
+    }
+  }
+  const ornMask = new Uint8Array(ornClosed);
+  for (let y = Math.max(2, topY); y <= yMaxRoi - 2; y++) {
+    for (let x = Math.max(2, xMinRoi); x <= xMaxRoi - 2; x++) {
+      const p = y * width + x;
+      if (ornClosed[p] || src[p * 4 + 3] < 40) continue;
+      let adj = 0;
+      for (let dy = -2; dy <= 2 && !adj; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (ornClosed[(y + dy) * width + (x + dx)]) {
+            adj = 1;
+            break;
+          }
+        }
+      }
+      if (!adj) continue;
+      const i = p * 4;
+      const r = src[i], g = src[i + 1], b = src[i + 2];
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (sat < 26 || lum < 185) ornMask[p] = 1;
+    }
+  }
+
+  // Classify connected components into `headpiece` (刘海蝴蝶结), `hairpinL` (左发夹), `hairpinR` (右发夹)
+  const cc = new Int32Array(width * height);
+  const q = new Int32Array(width * height);
+  let nextCc = 1;
+  const bowMask = new Uint8Array(width * height);
+  const pinLMask = new Uint8Array(width * height);
+  const pinRMask = new Uint8Array(width * height);
+  let bowTopY = -1;
+  let bowBotY = -1;
+
+  for (let y = topY; y <= yMaxRoi; y++) {
+    for (let x = xMinRoi; x <= xMaxRoi; x++) {
+      const p = y * width + x;
+      if (!ornMask[p] || cc[p]) continue;
+      const id = nextCc++;
+      let qh = 0, qt = 0, minX = x, maxX = x, minY = y, maxY = y;
+      cc[p] = id;
+      q[qt++] = p;
+      while (qh < qt) {
+        const cp = q[qh++];
+        const cpx = cp % width;
+        const cpy = (cp - cpx) / width;
+        if (cpx < minX) minX = cpx;
+        if (cpx > maxX) maxX = cpx;
+        if (cpy < minY) minY = cpy;
+        if (cpy > maxY) maxY = cpy;
+        for (const np of [cp - 1, cp + 1, cp - width, cp + width]) {
+          if (np < 0 || np >= width * height || !ornMask[np] || cc[np]) continue;
+          if (Math.abs((np % width) - cpx) > 1) continue;
+          cc[np] = id;
+          q[qt++] = np;
+        }
+      }
+      const cw = maxX - minX + 1;
+      const ch = maxY - minY + 1;
+      const uMid = ((minX + maxX) * 0.5 - cx) / rx;
+      const vMid = ((minY + maxY) * 0.5 - cy) / ry;
+      if (qt < 180) continue;
+      // Reject tall narrow vertical hair-shine streaks inside center bangs
+      if (ch > cw * 2.0 && Math.abs(uMid) < 0.5 && vMid > -1.05) continue;
+
+      if (vMid < -0.9 && Math.abs(uMid) < 0.45 && cw > 0.58 * rx) {
+        for (let k = 0; k < qt; k++) bowMask[q[k]] = 1;
+        if (bowTopY < 0 || minY < bowTopY) bowTopY = minY;
+        if (maxY > bowBotY) bowBotY = maxY;
+      } else if (Math.abs(uMid) > 0.48 && cw < 0.72 * rx && ch < 0.6 * ry) {
+        const targetPin = uMid < 0 ? pinLMask : pinRMask;
+        for (let k = 0; k < qt; k++) targetPin[q[k]] = 1;
+      }
+    }
+  }
+
+  // Build discrete accessory RGBA layers
+  const bowRgba = createBlank(width, height);
+  const pinLRgba = createBlank(width, height);
+  const pinRRgba = createBlank(width, height);
+  const toInpaint = new Uint8Array(width * height);
+  for (let p = 0; p < width * height; p++) {
+    const i = p * 4;
+    if (bowMask[p]) {
+      copyPixel(bowRgba, src, i, 1);
+      toInpaint[p] = 1;
+    } else if (pinLMask[p]) {
+      copyPixel(pinLRgba, src, i, 1);
+      toInpaint[p] = 1;
+    } else if (pinRMask[p]) {
+      copyPixel(pinRRgba, src, i, 1);
+      toInpaint[p] = 1;
+    }
+  }
+
+  // 3. Reconstruct continuous hair-only buffer behind lifted accessories via hair-color-guided directional inpainting!
+  const hairOnly = new Uint8ClampedArray(src);
+  const inpaintDilated = new Uint8Array(toInpaint);
+  for (let y = Math.max(3, topY); y <= yMaxRoi - 3; y++) {
+    for (let x = Math.max(3, xMinRoi); x <= xMaxRoi - 3; x++) {
+      const p = y * width + x;
+      if (toInpaint[p] || src[p * 4 + 3] < 40) continue;
+      let near = 0;
+      for (let dy = -3; dy <= 3 && !near; dy++) {
+        for (let dx = -3; dx <= 3; dx++) {
+          if (toInpaint[(y + dy) * width + (x + dx)]) {
+            near = 1;
+            break;
+          }
+        }
+      }
+      if (near) {
+        const i = p * 4;
+        const sat = Math.max(src[i], src[i + 1], src[i + 2]) - Math.min(src[i], src[i + 1], src[i + 2]);
+        const lum = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+        // Also overwrite grey/outline fringe immediately touching lifted white accessories
+        if (sat < domSat * 0.65 || lum < 175) inpaintDilated[p] = 1;
+      }
+    }
+  }
+
+  const known = new Uint8Array(width * height);
+  const rF = new Float32Array(width * height);
+  const gF = new Float32Array(width * height);
+  const bF = new Float32Array(width * height);
+  let hasAnyInpaint = false;
+  for (let y = topY; y <= yMaxRoi; y++) {
+    for (let x = xMinRoi; x <= xMaxRoi; x++) {
+      const p = y * width + x;
+      const i = p * 4;
+      rF[p] = src[i];
+      gF[p] = src[i + 1];
+      bF[p] = src[i + 2];
+      if (inpaintDilated[p]) {
+        hasAnyInpaint = true;
+      } else if (src[i + 3] > 180) {
+        const r = src[i], g = src[i + 1], b = src[i + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const dDom = Math.hypot(r - domR, g - domG, b - domB);
+        // Seed strictly from true hair-colored pixels (never dark outlines, pale-blue bow shadows, or white speculars!)
+        if (lum > 145 && dDom < 45) known[p] = 1;
+      }
+    }
+  }
+
+  if (hasAnyInpaint) {
+    // Multi-pass directional onion-peel inpaint favoring vertical hair-strand continuity (2.4x vertical weight)
+    for (let pass = 0; pass < 50; pass++) {
+      const newlyKnown: number[] = [];
+      for (let y = topY; y <= yMaxRoi; y++) {
+        for (let x = xMinRoi; x <= xMaxRoi; x++) {
+          const p = y * width + x;
+          if (!inpaintDilated[p] || known[p]) continue;
+          let sr = 0, sg = 0, sb = 0, sw = 0;
+          const nbs: Array<[number, number]> = [
+            [p - width, 2.4],
+            [p + width, 2.4],
+            [p - 1, 1.0],
+            [p + 1, 1.0],
+          ];
+          for (const [np, wt] of nbs) {
+            if (np >= 0 && np < width * height && known[np]) {
+              sr += rF[np] * wt;
+              sg += gF[np] * wt;
+              sb += bF[np] * wt;
+              sw += wt;
+            }
+          }
+          if (sw > 0) {
+            rF[p] = sr / sw;
+            gF[p] = sg / sw;
+            bF[p] = sb / sw;
+            newlyKnown.push(p);
+          }
+        }
+      }
+      for (const p of newlyKnown) known[p] = 1;
+      if (newlyKnown.length === 0) break;
+    }
+    // 4-pass silky smoothing inside inpainted zone
+    for (let s = 0; s < 4; s++) {
+      for (let y = Math.max(1, topY); y < yMaxRoi; y++) {
+        for (let x = Math.max(1, xMinRoi); x < xMaxRoi; x++) {
+          const p = y * width + x;
+          if (!inpaintDilated[p]) continue;
+          rF[p] = (rF[p - width] * 2 + rF[p + width] * 2 + rF[p - 1] + rF[p + 1] + rF[p] * 2) / 8;
+          gF[p] = (gF[p - width] * 2 + gF[p + width] * 2 + gF[p - 1] + gF[p + 1] + gF[p] * 2) / 8;
+          bF[p] = (bF[p - width] * 2 + bF[p + width] * 2 + bF[p - 1] + bF[p + 1] + bF[p] * 2) / 8;
+        }
+      }
+    }
+    for (let y = topY; y <= yMaxRoi; y++) {
+      for (let x = xMinRoi; x <= xMaxRoi; x++) {
+        const p = y * width + x;
+        if (!inpaintDilated[p]) continue;
+        // Fill only where hair actually existed underneath (keep transparent where a side hairpin protruded past hair!)
+        let hasL = false, hasR = false, hasU = false, hasD = false;
+        for (let d = 1; d <= 36; d++) {
+          if (!hasL && x - d >= 0 && !inpaintDilated[p - d] && src[(p - d) * 4 + 3] > 120) hasL = true;
+          if (!hasR && x + d < width && !inpaintDilated[p + d] && src[(p + d) * 4 + 3] > 120) hasR = true;
+          if (!hasU && y - d >= 0 && !inpaintDilated[p - d * width] && src[(p - d * width) * 4 + 3] > 120) hasU = true;
+          if (!hasD && y + d < height && !inpaintDilated[p + d * width] && src[(p + d * width) * 4 + 3] > 120) hasD = true;
+        }
+        const i = p * 4;
+        if ((hasL && hasR) || (hasU && hasD)) {
+          hairOnly[i] = Math.round(known[p] ? rF[p] : domR);
+          hairOnly[i + 1] = Math.round(known[p] ? gF[p] : domG);
+          hairOnly[i + 2] = Math.round(known[p] ? bF[p] : domB);
+          hairOnly[i + 3] = 255;
+        } else {
+          hairOnly[i + 3] = 0;
+        }
+      }
+    }
+  }
+
+  // 4. LINEART-GUIDED DP SEAM TRACING to separate `前中发` (center bangs) from `前两边L/R + 下两L/R` (side locks)!
+  // Locate the exact inner-cheek hair arch on left & right at eyeY + 0.14*ry (outward from center face opening)
+  const archScanY = Math.min(height - 2, Math.round(eyeY + 0.14 * ry));
+  let leftArchX = Math.max(1, Math.round(cx - 0.68 * rx));
+  let rightArchX = Math.min(width - 2, Math.round(cx + 0.68 * rx));
+  for (let x = Math.round(cx); x >= Math.max(1, Math.round(cx - 1.25 * rx)); x--) {
+    if (hairOnly[(archScanY * width + x) * 4 + 3] > 80) {
+      leftArchX = x;
+      break;
+    }
+  }
+  for (let x = Math.round(cx); x <= Math.min(width - 2, Math.round(cx + 1.25 * rx)); x++) {
+    if (hairOnly[(archScanY * width + x) * 4 + 3] > 80) {
+      rightArchX = x;
+      break;
+    }
+  }
+
+  const traceLineartSeam = (startX: number, sideSign: -1 | 1): Int32Array => {
+    const seamX = new Int32Array(height).fill(startX);
+    const yTop = topY;
+    const yBot = archScanY;
+    const rows = yBot - yTop + 1;
+    if (rows < 8) return seamX;
+    const targetTopX = Math.round(cx + sideSign * 0.26 * rx);
+    const halfBand = Math.max(8, Math.round(0.24 * rx));
+    const cost = new Float32Array(rows * width).fill(1e9);
+    const prev = new Int32Array(rows * width).fill(-1);
+
+    for (let dx = -6; dx <= 6; dx++) {
+      const x = Math.max(1, Math.min(width - 2, startX + dx));
+      cost[(rows - 1) * width + x] = Math.abs(dx) * 8;
+    }
+    for (let r = rows - 2; r >= 0; r--) {
+      const y = yTop + r;
+      const t = r / Math.max(1, rows - 1);
+      const guideX = targetTopX + (startX - targetTopX) * Math.pow(t, 0.75);
+      const x0 = Math.max(1, Math.floor(guideX - halfBand));
+      const x1 = Math.min(width - 2, Math.ceil(guideX + halfBand));
+      for (let x = x0; x <= x1; x++) {
+        const i = (y * width + x) * 4;
+        const a = hairOnly[i + 3];
+        // Follow dark drawn hair lineart strokes & transparent gaps (low cost), avoid slicing through flat bright locks!
+        const lum = a < 40 ? 0 : 0.299 * hairOnly[i] + 0.587 * hairOnly[i + 1] + 0.114 * hairOnly[i + 2];
+        const pxCost = lum + Math.abs(x - guideX) * 0.65;
+        let bestC = 1e9;
+        let bestPx = x;
+        for (let step = -2; step <= 2; step++) {
+          const nx = x + step;
+          if (nx < 0 || nx >= width) continue;
+          const c = cost[(r + 1) * width + nx] + Math.abs(step) * 14;
+          if (c < bestC) {
+            bestC = c;
+            bestPx = nx;
+          }
+        }
+        cost[r * width + x] = bestC + pxCost;
+        prev[r * width + x] = bestPx;
+      }
+    }
+    let bestTopX = targetTopX;
+    let bestTopC = 1e9;
+    for (let x = Math.max(1, targetTopX - halfBand); x <= Math.min(width - 2, targetTopX + halfBand); x++) {
+      if (cost[x] < bestTopC) {
+        bestTopC = cost[x];
+        bestTopX = x;
+      }
+    }
+    let curX = bestTopX;
+    for (let r = 0; r < rows; r++) {
+      seamX[yTop + r] = curX;
+      const nextX = prev[r * width + curX];
+      if (nextX >= 0) curX = nextX;
+    }
+    const smoothed = new Int32Array(seamX);
+    for (let y = yTop; y <= yBot; y++) {
+      let s = 0, c = 0;
+      for (let k = Math.max(yTop, y - 4); k <= Math.min(yBot, y + 4); k++) {
+        s += seamX[k];
+        c++;
+      }
+      smoothed[y] = Math.round(s / c);
+    }
+    return smoothed;
+  };
+
+  const leftSeam = traceLineartSeam(leftArchX, -1);
+  const rightSeam = traceLineartSeam(rightArchX, 1);
+
+  // 5. Build seamless crown arch & 4 watertight hair layers (`hair_crown`, `side_hair_l`, `side_hair_r`, `bangs_center`)
+  const crownCenterY =
+    bowTopY > topY + 6
+      ? Math.max(topY + 8, bowTopY + Math.round(0.06 * ry))
+      : Math.round(topY + 0.24 * (browY - topY));
+  const crownArchY = (x: number) => {
+    const u = (x - cx) / rx;
+    return crownCenterY + 0.14 * ry * Math.min(1.6, u * u);
+  };
+
+  // Smooth per-column crown color profile (from clean hairOnly above crownArchY) for seamless under-fill behind bangs
+  const colR = new Float32Array(width).fill(domR);
+  const colG = new Float32Array(width).fill(domG);
+  const colB = new Float32Array(width).fill(domB);
+  const colHas = new Uint8Array(width);
+  for (let x = minXAll; x <= maxXAll; x++) {
+    const archY = Math.round(crownArchY(x));
+    let sr = 0, sg = 0, sb = 0, sn = 0;
+    for (let y = topY; y < Math.min(height, archY); y++) {
+      const idx = (y * width + x) * 4;
+      if (hairOnly[idx + 3] < 200) continue;
+      const r = hairOnly[idx], g = hairOnly[idx + 1], b = hairOnly[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum > 135) {
+        sr += r; sg += g; sb += b; sn++;
+      }
+    }
+    if (sn >= 3) {
+      colR[x] = sr / sn;
+      colG[x] = sg / sn;
+      colB[x] = sb / sn;
+      colHas[x] = 1;
+    }
+  }
+  const smoothR = new Float32Array(width);
+  const smoothG = new Float32Array(width);
+  const smoothB = new Float32Array(width);
+  const smoothRad = Math.max(4, Math.round(rx * 0.12));
+  for (let x = minXAll; x <= maxXAll; x++) {
+    let ar = 0, ag = 0, ab = 0, aw = 0;
+    for (let k = Math.max(minXAll, x - smoothRad); k <= Math.min(maxXAll, x + smoothRad); k++) {
+      const wgt = colHas[k] ? 2 : 0.4;
+      ar += colR[k] * wgt; ag += colG[k] * wgt; ab += colB[k] * wgt; aw += wgt;
+    }
+    smoothR[x] = aw > 0 ? ar / aw : domR;
+    smoothG[x] = aw > 0 ? ag / aw : domG;
+    smoothB[x] = aw > 0 ? ab / aw : domB;
+  }
+
+  const crownRgba = createBlank(width, height);
+  const sideLRgba = createBlank(width, height);
+  const sideRRgba = createBlank(width, height);
+  const bangsRgba = createBlank(width, height);
+
+  const crownFeather = Math.max(5, Math.round(ry * 0.055));
+  const crownUnderFadeStart = browY - 0.3 * ry;
+  const crownUnderFadeEnd = browY + 0.16 * ry;
+  const bangsBottomCutY = archScanY + Math.round(0.1 * ry);
+  const bangsBottomFeather = Math.max(6, Math.round(ry * 0.08));
+  const seamFeatherPx = Math.max(3, Math.round(rx * 0.035));
+  const sideTuckPx = Math.max(10, Math.round(rx * 0.14)); // Side locks tuck underneath center bangs along the real lineart seam!
+
+  const smoothstep = (e0: number, e1: number, val: number) => {
+    const t = Math.max(0, Math.min(1, (val - e0) / Math.max(1e-6, e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  for (let y = topY; y <= botY; y++) {
+    const rMin = rowMinX[y];
+    const rMax = rowMaxX[y];
+    if (rMax < rMin) continue;
+    const ls = y <= archScanY ? leftSeam[y] : Math.round(cx);
+    const rs = y <= archScanY ? rightSeam[y] : Math.round(cx);
+    const bangsVertKeep = 1 - smoothstep(bangsBottomCutY - bangsBottomFeather, bangsBottomCutY + bangsBottomFeather, y);
+
+    for (let x = rMin; x <= rMax; x++) {
+      const idx = (y * width + x) * 4;
+      const a = hairOnly[idx + 3];
+      const archY = crownArchY(x);
+
+      // A. hair_crown (头顶发包): solid upper dome + inset smooth color-matched under-fill behind bangs
+      if (y <= crownUnderFadeEnd) {
+        const underDepthT = smoothstep(archY, crownUnderFadeEnd, y);
+        const horizInset = Math.round(rx * 0.12 * underDepthT);
+        const insideSpan = x >= rMin + 2 + horizInset && x <= rMax - 2 - horizInset;
+        if (y <= archY) {
+          if (a > 10) copyPixel(crownRgba, hairOnly, idx, 1);
+        } else if (insideSpan) {
+          const underFade = 1 - smoothstep(crownUnderFadeStart, crownUnderFadeEnd, y);
+          const synthBlend = smoothstep(archY, archY + crownFeather * 2.2, y);
+          const depthShade = 1 - 0.05 * underDepthT;
+          const sr = smoothR[x] * depthShade;
+          const sg = smoothG[x] * depthShade;
+          const sb = smoothB[x] * depthShade;
+          const origUse = a > 30 ? 1 - synthBlend : 0;
+          const baseAlpha = a > 10 ? a : 255;
+          const edgeTaper = Math.min(1, Math.min(x - (rMin + horizInset), rMax - horizInset - x) / Math.max(4, rx * 0.06));
+          const outA = Math.round(baseAlpha * underFade * edgeTaper);
+          if (outA > 4) {
+            crownRgba[idx] = Math.round(hairOnly[idx] * origUse + sr * (1 - origUse));
+            crownRgba[idx + 1] = Math.round(hairOnly[idx + 1] * origUse + sg * (1 - origUse));
+            crownRgba[idx + 2] = Math.round(hairOnly[idx + 2] * origUse + sb * (1 - origUse));
+            crownRgba[idx + 3] = outA;
+          }
+        }
+      }
+
+      if (a <= 10) continue;
+
+      const belowCrown = smoothstep(archY - crownFeather * 0.5, archY + crownFeather, y);
+      if (belowCrown <= 0.005) continue;
+
+      // B. bangs_center (前中发): bounded cleanly by the drawn lineart seams [leftSeam[y] .. rightSeam[y]]!
+      const inLeft = smoothstep(ls - seamFeatherPx, ls + seamFeatherPx, x);
+      const inRight = 1 - smoothstep(rs - seamFeatherPx, rs + seamFeatherPx, x);
+      const bangsMask = belowCrown * inLeft * inRight * bangsVertKeep;
+      if (bangsMask > 0.005) {
+        copyPixel(bangsRgba, hairOnly, idx, bangsMask);
+      }
+
+      // C. side_hair_l (左侧发/鬓角 + 左垂发): left of leftSeam[y] (+ inward overlap tuck underneath center bangs!)
+      const sideLHoriz = 1 - smoothstep(ls + seamFeatherPx * 0.5, ls + sideTuckPx, x);
+      const sideLChin = x < cx ? 1 - bangsVertKeep : 0;
+      const sideLMask = belowCrown * Math.max(sideLHoriz, sideLChin);
+      if (sideLMask > 0.005) {
+        copyPixel(sideLRgba, hairOnly, idx, sideLMask);
+      }
+
+      // D. side_hair_r (右侧发/鬓角 + 右垂发): right of rightSeam[y] (+ inward overlap tuck underneath center bangs!)
+      const sideRHoriz = smoothstep(rs - sideTuckPx, rs - seamFeatherPx * 0.5, x);
+      const sideRChin = x >= cx ? 1 - bangsVertKeep : 0;
+      const sideRMask = belowCrown * Math.max(sideRHoriz, sideRChin);
+      if (sideRMask > 0.005) {
+        copyPixel(sideRRgba, hairOnly, idx, sideRMask);
+      }
+    }
+  }
+
+  if (!hasVisiblePixels(crownRgba, 120) || !hasVisiblePixels(bangsRgba, 120)) {
+    return { bangs: bangsInput };
+  }
+
+  const outCrown: CubismPartSource = {
+    id: `${bangsInput.id}_crown`,
+    name: `${bangsInput.name}_头顶发包`,
+    role: 'hair_crown',
+    zIndex: bangsInput.zIndex - 4,
+    rgba: crownRgba,
+    opacity: bangsInput.opacity ?? 1,
+    visible: true,
+    followHead: 1,
+    physicsWeight: 0,
+    view: 'front',
+  };
+  const outSideL: CubismPartSource | undefined = hasVisiblePixels(sideLRgba, 80)
+    ? {
+        id: `${bangsInput.id}_side_l`,
+        name: `${bangsInput.name}_左侧发`,
+        role: 'side_hair_l',
+        zIndex: bangsInput.zIndex - 2,
+        rgba: sideLRgba,
+        opacity: bangsInput.opacity ?? 1,
+        visible: true,
+        followHead: 1,
+        physicsWeight: bangsInput.physicsWeight ?? 0.55,
+        view: 'front',
+      }
+    : undefined;
+  const outSideR: CubismPartSource | undefined = hasVisiblePixels(sideRRgba, 80)
+    ? {
+        id: `${bangsInput.id}_side_r`,
+        name: `${bangsInput.name}_右侧发`,
+        role: 'side_hair_r',
+        zIndex: bangsInput.zIndex - 1,
+        rgba: sideRRgba,
+        opacity: bangsInput.opacity ?? 1,
+        visible: true,
+        followHead: 1,
+        physicsWeight: bangsInput.physicsWeight ?? 0.55,
+        view: 'front',
+      }
+    : undefined;
+  const outHeadpiece: CubismPartSource | undefined = hasVisiblePixels(bowRgba, 120)
+    ? {
+        id: `${bangsInput.id}_headpiece`,
+        name: `${bangsInput.name}_刘海额饰`,
+        role: 'headpiece',
+        zIndex: bangsInput.zIndex + 1,
+        rgba: bowRgba,
+        opacity: bangsInput.opacity ?? 1,
+        visible: true,
+        followHead: 1,
+        physicsWeight: 0.15,
+        view: 'front',
+      }
+    : undefined;
+  const outPinL: CubismPartSource | undefined = hasVisiblePixels(pinLRgba, 60)
+    ? {
+        id: `${bangsInput.id}_hairpin_l`,
+        name: `${bangsInput.name}_左发夹`,
+        role: 'hairpin',
+        zIndex: bangsInput.zIndex + 1,
+        rgba: pinLRgba,
+        opacity: bangsInput.opacity ?? 1,
+        visible: true,
+        followHead: 1,
+        physicsWeight: 0.25,
+        view: 'front',
+      }
+    : undefined;
+  const outPinR: CubismPartSource | undefined = hasVisiblePixels(pinRRgba, 60)
+    ? {
+        id: `${bangsInput.id}_hairpin_r`,
+        name: `${bangsInput.name}_右发夹`,
+        role: 'hairpin',
+        zIndex: bangsInput.zIndex + 1,
+        rgba: pinRRgba,
+        opacity: bangsInput.opacity ?? 1,
+        visible: true,
+        followHead: 1,
+        physicsWeight: 0.25,
+        view: 'front',
+      }
+    : undefined;
+
+  return {
+    crown: outCrown,
+    sideL: outSideL,
+    sideR: outSideR,
+    bangs: { ...bangsInput, rgba: bangsRgba },
+    headpiece: outHeadpiece,
+    hairpinL: outPinL,
+    hairpinR: outPinR,
+  };
+}
+
+/**
+ * Automatically decomposes coarse front-view layers into finer Aiduo-3.0-aligned
+ * object-level commercial sub-parts (skipping any object that is ALREADY provided as a dedicated layer!):
+ *   - Discrete `headpiece` (刘海蝴蝶结), `hairpin` (发夹), `ahoge` (呆毛/光环)
+ *   - Locked `hair_crown` (头顶发包) + lineart-seam-traced `front_hair` (前中发) & `side_hair_l/r` (左/右侧发)
+ *   - Independent `animal_ear_l/r` (左右兔耳/兽耳), `human_ear_l/r`, `hair_cast_shadow`, and 3D `nose`
+ */
+/**
+ * Commercial 3D Eye Highlight Extractor (涛姐ryla: "眼睛是重中之重，外高光是立体感的关键"):
+ * Extracts the bright floating specular catchlights (`eye_highlight_outer_l/r`) from a single-layer
+ * `eye_l`/`eye_r` texture using high-luminance iris-bounded connected components, and smoothly
+ * inpaints the iris color behind them so the highlights can float & jiggle independently in 3D!
+ */
+function splitEyeOuterHighlight(
+  eyePart: CubismPartSource,
+  width: number,
+  height: number,
+  isLeft: boolean
+): CubismPartSource[] {
+  const src = eyePart.rgba;
+  let minX = width, maxX = 0, minY = height, maxY = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (src[(y * width + x) * 4 + 3] > 60) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  const ew = maxX - minX + 1;
+  const eh = maxY - minY + 1;
+  if (ew < 16 || eh < 14) return [eyePart];
+
+  // Focus inside the central iris zone (avoiding outer left/right white sclera corners!)
+  const ix0 = Math.round(minX + ew * 0.18);
+  const ix1 = Math.round(maxX - ew * 0.18);
+  const iy0 = Math.round(minY + eh * 0.12);
+  const iy1 = Math.round(maxY - eh * 0.18);
+
+  const seed = new Uint8Array(width * height);
+  for (let y = iy0; y <= iy1; y++) {
+    for (let x = ix0; x <= ix1; x++) {
+      const i = (y * width + x) * 4;
+      if (src[i + 3] < 160) continue;
+      const r = src[i], g = src[i + 1], b = src[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      // Bright glossy catchlight dot: near-pure white inside the colored iris
+      if (lum > 236 && sat < 26) seed[y * width + x] = 1;
+    }
+  }
+
+  // Connected components: keep compact catchlight dots surrounded by colored/darker iris (NOT the wide sclera!)
+  const cc = new Int32Array(width * height);
+  const q = new Int32Array(ew * eh + 16);
+  const hlMask = new Uint8Array(width * height);
+  let nextCc = 1;
+  let totalHl = 0;
+
+  for (let y = iy0; y <= iy1; y++) {
+    for (let x = ix0; x <= ix1; x++) {
+      const p = y * width + x;
+      if (!seed[p] || cc[p]) continue;
+      const id = nextCc++;
+      let qh = 0, qt = 0, cMinX = x, cMaxX = x, cMinY = y, cMaxY = y;
+      cc[p] = id;
+      q[qt++] = p;
+      while (qh < qt) {
+        const cp = q[qh++];
+        const cpx = cp % width;
+        const cpy = (cp - cpx) / width;
+        if (cpx < cMinX) cMinX = cpx;
+        if (cpx > cMaxX) cMaxX = cpx;
+        if (cpy < cMinY) cMinY = cpy;
+        if (cpy > cMaxY) cMaxY = cpy;
+        for (const np of [cp - 1, cp + 1, cp - width, cp + width]) {
+          if (np < 0 || np >= width * height || !seed[np] || cc[np]) continue;
+          const nx = np % width;
+          const ny = (np - nx) / width;
+          if (Math.abs(nx - cpx) > 1 || nx < ix0 || nx > ix1 || ny < iy0 || ny > iy1) continue;
+          cc[np] = id;
+          q[qt++] = np;
+        }
+      }
+      const cw = cMaxX - cMinX + 1;
+      const ch = cMaxY - cMinY + 1;
+      // Reject tiny noise (< 6px) and overly large sclera slabs (> 35% of eye area)
+      if (qt < 6 || qt > ew * eh * 0.16 || cw > ew * 0.42 || ch > eh * 0.45) continue;
+      // Verify the dot sits surrounded by colored/darker iris pixels (not touching outer eye sclera margin)
+      let coloredBorder = 0;
+      let borderTotal = 0;
+      for (let by = Math.max(minY, cMinY - 2); by <= Math.min(maxY, cMaxY + 2); by++) {
+        for (let bx = Math.max(minX, cMinX - 2); bx <= Math.min(maxX, cMaxX + 2); bx++) {
+          if (bx >= cMinX && bx <= cMaxX && by >= cMinY && by <= cMaxY) continue;
+          const bi = (by * width + bx) * 4;
+          if (src[bi + 3] < 120) continue;
+          borderTotal++;
+          const lum = 0.299 * src[bi] + 0.587 * src[bi + 1] + 0.114 * src[bi + 2];
+          const sat = Math.max(src[bi], src[bi + 1], src[bi + 2]) - Math.min(src[bi], src[bi + 1], src[bi + 2]);
+          if (lum < 215 || sat > 32) coloredBorder++;
+        }
+      }
+      if (borderTotal > 0 && coloredBorder / borderTotal >= 0.45) {
+        for (let k = 0; k < qt; k++) {
+          hlMask[q[k]] = 1;
+          totalHl++;
+        }
+      }
+    }
+  }
+
+  if (totalHl < 8) return [eyePart];
+
+  // Extract highlight with 1px soft halo and inpaint base iris behind it
+  const hlRgba = createBlank(width, height);
+  const baseEye = new Uint8ClampedArray(src);
+  for (let y = Math.max(1, iy0 - 1); y <= Math.min(height - 2, iy1 + 1); y++) {
+    for (let x = Math.max(1, ix0 - 1); x <= Math.min(width - 2, ix1 + 1); x++) {
+      const p = y * width + x;
+      const i = p * 4;
+      if (hlMask[p]) {
+        copyPixel(hlRgba, src, i, 1);
+      } else {
+        // 1px soft feather rim for anti-aliased catchlight glow
+        if (hlMask[p - 1] || hlMask[p + 1] || hlMask[p - width] || hlMask[p + width]) {
+          copyPixel(hlRgba, src, i, 0.45);
+        }
+      }
+    }
+  }
+
+  // Onion-peel fill behind hlMask in baseEye from surrounding iris pixels
+  const known = new Uint8Array(width * height);
+  const rF = new Float32Array(width * height);
+  const gF = new Float32Array(width * height);
+  const bF = new Float32Array(width * height);
+  for (let y = Math.max(0, minY); y <= Math.min(height - 1, maxY); y++) {
+    for (let x = Math.max(0, minX); x <= Math.min(width - 1, maxX); x++) {
+      const p = y * width + x;
+      const i = p * 4;
+      rF[p] = src[i]; gF[p] = src[i + 1]; bF[p] = src[i + 2];
+      if (!hlMask[p] && src[i + 3] > 160) known[p] = 1;
+    }
+  }
+  for (let pass = 0; pass < 16; pass++) {
+    const newly: number[] = [];
+    for (let y = iy0; y <= iy1; y++) {
+      for (let x = ix0; x <= ix1; x++) {
+        const p = y * width + x;
+        if (!hlMask[p] || known[p]) continue;
+        let sr = 0, sg = 0, sb = 0, n = 0;
+        for (const np of [p - 1, p + 1, p - width, p + width]) {
+          if (known[np]) { sr += rF[np]; sg += gF[np]; sb += bF[np]; n++; }
+        }
+        if (n > 0) {
+          rF[p] = sr / n; gF[p] = sg / n; bF[p] = sb / n;
+          newly.push(p);
+        }
+      }
+    }
+    for (const p of newly) known[p] = 1;
+    if (newly.length === 0) break;
+  }
+  for (let y = iy0; y <= iy1; y++) {
+    for (let x = ix0; x <= ix1; x++) {
+      const p = y * width + x;
+      if (!hlMask[p] || !known[p]) continue;
+      const i = p * 4;
+      baseEye[i] = Math.round(rF[p]);
+      baseEye[i + 1] = Math.round(gF[p]);
+      baseEye[i + 2] = Math.round(bF[p]);
+    }
+  }
+
+  return [
+    { ...eyePart, rgba: baseEye },
+    {
+      id: `${eyePart.id}_hl_outer`,
+      name: isLeft ? '左眼外高光(悬浮)' : '右眼外高光(悬浮)',
+      role: isLeft ? 'eye_highlight_outer_l' : 'eye_highlight_outer_r',
+      zIndex: eyePart.zIndex + 3,
+      rgba: hlRgba,
+      opacity: eyePart.opacity ?? 1,
+      visible: true,
+      followHead: 1,
+      physicsWeight: 0.45,
+      view: 'front',
+    },
+  ];
+}
+
 export function expandVolumetricSubparts(
   parts: CubismPartSource[],
   width: number,
@@ -660,23 +1536,43 @@ export function expandVolumetricSubparts(
   // Only expand when operating in continuous front-view volumetric mode (no external multi-view swap sheets)
   if (parts.some((p) => p.view === 'left' || p.view === 'right')) return parts;
 
-  // Check if front_hair has a halo first so back_hair can strip any duplicate halo ghost cleanly
-  let hasFrontHalo = false;
+  const hasExplicitCrown = parts.some((p) => p.visible !== false && p.role === 'hair_crown');
+  const hasExplicitSideHair = parts.some(
+    (p) => p.visible !== false && (p.role === 'side_hair_l' || p.role === 'side_hair_r')
+  );
+  const hasExplicitAnimalEars = parts.some(
+    (p) => p.visible !== false && (p.role === 'animal_ear_l' || p.role === 'animal_ear_r')
+  );
+  const hasExplicitAhoge = parts.some((p) => p.visible !== false && p.role === 'ahoge');
+  const hasExplicitEyeHL = parts.some(
+    (p) => p.visible !== false && (p.role === 'eye_highlight_outer_l' || p.role === 'eye_highlight_outer_r')
+  );
+
+  let hasFrontHalo = hasExplicitAhoge;
   const headPartRef = parts.find((p) => p.visible !== false && p.role === 'head_base');
   const frontReplaced = new Map<CubismPartSource, CubismPartSource[]>();
   for (const part of parts) {
     if (part.visible === false) continue;
     if (part.role === 'front_hair') {
-      const split = splitFrontHairHalo(part, width, height, lm);
-      hasFrontHalo = split.hasHalo;
-      const bangsPart = split.parts[0];
-      // Add commercial Live2D bangs thickness extrusion layer + face-projected bangs cast shadow!
+      const split = hasExplicitAhoge
+        ? { parts: [part], hasHalo: true }
+        : splitFrontHairHalo(part, width, height, lm);
+      hasFrontHalo = hasFrontHalo || split.hasHalo;
+      const bangsNoHalo = split.parts[0];
+      const haloParts = split.parts.slice(1);
+
+      // If caller already supplied native AI-decomposed hair_crown + side_hair_l/r, preserve them directly!
+      const hairPieces =
+        hasExplicitCrown || hasExplicitSideHair
+          ? { bangs: bangsNoHalo }
+          : splitFrontHairCommercial(bangsNoHalo, width, height, lm);
+
       const thicknessPart: CubismPartSource = {
         id: `${part.id}_thickness`,
         name: `${part.name}_发片厚度`,
         role: 'custom',
-        zIndex: part.zIndex - 2,
-        rgba: shadeSilhouette(bangsPart.rgba, width, height, 0.90, 0.84, 0.91),
+        zIndex: part.zIndex - 3,
+        rgba: shadeSilhouette(hairPieces.bangs.rgba, width, height, 0.90, 0.84, 0.91),
         opacity: part.opacity ?? 1,
         visible: true,
         followHead: 1,
@@ -684,14 +1580,24 @@ export function expandVolumetricSubparts(
         view: 'front',
       };
       const castShadow = synthesizeHairCastShadow(
-        bangsPart.rgba,
+        bangsNoHalo.rgba,
         headPartRef,
         width,
         height,
         lm,
         (headPartRef?.zIndex ?? 40) + 2
       );
-      frontReplaced.set(part, [castShadow, thicknessPart, ...split.parts]);
+      const assembled: CubismPartSource[] = [castShadow];
+      if (hairPieces.crown) assembled.push(hairPieces.crown);
+      assembled.push(thicknessPart);
+      if (hairPieces.sideL) assembled.push(hairPieces.sideL);
+      if (hairPieces.sideR) assembled.push(hairPieces.sideR);
+      assembled.push(hairPieces.bangs);
+      if (hairPieces.headpiece) assembled.push(hairPieces.headpiece);
+      if (hairPieces.hairpinL) assembled.push(hairPieces.hairpinL);
+      if (hairPieces.hairpinR) assembled.push(hairPieces.hairpinR);
+      assembled.push(...haloParts);
+      frontReplaced.set(part, assembled);
     }
   }
 
@@ -703,11 +1609,13 @@ export function expandVolumetricSubparts(
     }
     if (part.role === 'front_hair' && frontReplaced.has(part)) {
       expanded.push(...frontReplaced.get(part)!);
-    } else if (part.role === 'back_hair') {
+    } else if (part.role === 'back_hair' && !hasExplicitAnimalEars) {
       expanded.push(...splitBackHairCrownEars(part, width, height, lm, hasFrontHalo));
     } else if (part.role === 'head_base') {
       expanded.push(...splitHeadHumanEars(part, width, height, lm));
       expanded.push(...synthesizeColorMatchedNoseParts(part, width, height, lm));
+    } else if (!hasExplicitEyeHL && (part.role === 'eye_l' || part.role === 'eye_r')) {
+      expanded.push(...splitEyeOuterHighlight(part, width, height, part.role === 'eye_l'));
     } else {
       expanded.push(part);
     }
