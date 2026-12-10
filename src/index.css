@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: light;
+    font-family: 'Inter', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #f4f1ea;
+    color: #1a1917;
+  }
+}
+
+/* Warm Japanese Atelier Drafting Light-Table Stage */
+.bg-stage-paper {
+  background-color: #f3f0e8;
+  background-image:
+    radial-gradient(circle at 50% 44%, rgba(255, 255, 255, 0.85) 0%, rgba(243, 240, 232, 0.25) 62%, rgba(226, 220, 208, 0.55) 100%),
+    radial-gradient(rgba(37, 78, 219, 0.14) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
+}
+
+.bg-stage-grid {
+  background-color: #ece9e1;
+  background-image:
+    linear-gradient(45deg, #e1ddd3 25%, transparent 25%),
+    linear-gradient(-45deg, #e1ddd3 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e1ddd3 75%),
+    linear-gradient(-45deg, transparent 75%, #e1ddd3 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+.bg-stage-chroma {
+  background-color: #00d62b;
+}
+
+.bg-stage-ink {
+  background-color: #14171f;
+  background-image:
+    radial-gradient(circle at 50% 42%, rgba(37, 78, 219, 0.16), transparent 58%),
+    radial-gradient(rgba(255, 255, 255, 0.1) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
+}
+
+.checker-thumb-light {
+  background-color: #f6f4ef;
+  background-image:
+    linear-gradient(45deg, #e6e2d8 25%, transparent 25%),
+    linear-gradient(-45deg, #e6e2d8 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e6e2d8 75%),
+    linear-gradient(-45deg, transparent 75%, #e6e2d8 75%);
+  background-size: 10px 10px;
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+}
+
+/* Precision Swiss/Hardware Fader Slider (Cobalt Indigo) */
+input[type='range'].atelier-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 3px;
+  background: #e4e0d7;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].atelier-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: #254edb;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(26, 25, 23, 0.25);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type='range'].atelier-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+  background: #1d40bc;
+}
+
+input[type='range'].atelier-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: #254edb;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(26, 25, 23, 0.25);
+  cursor: pointer;
+}
+
+/* Vermilion accent slider variant for Physics controls */
+input[type='range'].atelier-slider-warm::-webkit-slider-thumb {
+  background: #e85d2a;
+}
+
+input[type='range'].atelier-slider-warm::-webkit-slider-thumb:hover {
+  background: #d04e1e;
+}
+
+input[type='range'].atelier-slider-warm::-moz-range-thumb {
+  background: #e85d2a;
+}
+
+/* Refined Light Scrollbar */
+.atelier-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.atelier-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb {
+  background: rgba(26, 25, 23, 0.14);
+  border-radius: 999px;
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(37, 78, 219, 0.35);
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}

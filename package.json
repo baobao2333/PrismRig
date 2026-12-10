@@ -1,0 +1,69 @@
+{
+  "name": "prismrig",
+  "version": "0.1.0",
+  "description": "From flat 2D art to living 2.5D — open-source AI layer decomposition, CV edge repair, Krita/Cubism PSD export, and volumetric Live2D (.moc3) auto-rigging studio.",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c magenta,cyan \"tsx watch server/index.ts\" \"vite --host localhost\"",
+    "dev:api": "tsx watch server/index.ts",
+    "dev:web": "vite --host localhost",
+    "start": "tsx server/index.ts",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "deploy:cf": "vite build && wrangler deploy",
+    "dev:cf": "vite build && wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "layers-to-psd": "tsx scripts/layers-to-psd.ts",
+    "layers-to-cubism": "tsx scripts/layers-to-cubism.ts",
+    "layers-to-vts": "tsx scripts/layers-to-cubism.ts --runtime"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/baobao2333/PrismRig.git"
+  },
+  "homepage": "https://github.com/baobao2333/PrismRig",
+  "keywords": [
+    "prismrig",
+    "2d-rigging",
+    "2.5d",
+    "live2d",
+    "moc3",
+    "vtube-studio",
+    "vtuber",
+    "psd",
+    "krita",
+    "thin-plate-spline",
+    "mesh-deformation"
+  ],
+  "author": "baobao2333 & PrismRig Contributors",
+  "license": "MIT",
+  "dependencies": {
+    "@google/genai": "^3.8.0",
+    "ag-psd": "^34.2.5",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jszip": "^3.10.2",
+    "lucide-react": "^1.89.0",
+    "pngjs": "^7.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/pngjs": "^6.0.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "wrangler": "^4.172.1"
+  }
+}
