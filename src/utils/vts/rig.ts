@@ -240,15 +240,18 @@ function buildWarps(
   const ry = Math.max(0.015, faceRadius.ry);
   const neckY = headPivot.y - ry * 0.16;
 
-  // Universal 3D Torso Cylinder/Ellipsoid Geometry (derived strictly from character landmarks):
-  // - Supports full deep forward lean (BodyAngleY ∈ [-15, +10]), 3D cylindrical ribcage yaw (BodyAngleX ∈ [-10, +10]),
-  //   and circular-arc side bend around pelvis (BodyAngleZ ∈ [-10, +10]) with zero head distortion above neckY.
+  // Anatomical Commercial Body XYZ Kinematics (calibrated directly to Aiduo 3.0 MOC3 ground truth):
+  // - 9-axis spherical/ellipsoid projection applies STRICTLY to the head; body uses clean anatomical torso laws!
+  // - Hips, thighs, and legs (y >= bendPivotY) have STRICTLY 0.0px horizontal drift on BodyX/BodyZ (zero S-curve legs!).
+  // - Head stays horizontally centered on BodyX (ribcage turns in place), while BodyY (-15..+10) bows smoothly without squishing.
   const cx = headPivot.x;
   const shoulderY = headPivot.y + Math.max(0.025, ry * 0.45);
   const bustY = bustCenter.y;
-  const waistY = bustCenter.y + Math.max(0.06, bustCenter.h * 0.72);
-  const hipY = Math.min(0.88, waistY + Math.max(0.09, bustCenter.h * 1.05));
-  const torsoRx = Math.max(bustCenter.w * 0.65, rx * 1.55, 0.08);
+  const waistY = bustCenter.y + Math.max(0.055, bustCenter.h * 0.68);
+  const bendPivotY = Math.min(0.92, Math.max(shoulderY + 0.10, waistY + Math.max(0.035, bustCenter.h * 0.35)));
+  const ankleY = Math.min(0.97, Math.max(bendPivotY + 0.14, bendPivotY + bustCenter.h * 2.4));
+  const torsoRx = Math.max(bustCenter.w * 0.60, rx * 1.45, 0.075);
+  const bodyFaceWY = 2 * rx * aspect;
 
   const evalBodyNormalized = (x: number, y: number, ax: number, ay: number, az: number, inhale: number): Point => {
     const tX = Math.max(-1, Math.min(1, ax / 10));
@@ -257,44 +260,40 @@ function buildWarps(
     const bow = Math.max(0, -tY);
     const leanBack = Math.max(0, tY);
 
-    const upperStart = waistY - 0.02;
-    const upperEnd = Math.max(upperStart + 0.12, Math.min(0.96, hipY + 0.10));
-    const upper = 1 - ramp(y, upperStart, upperEnd);
-    const shoulderStart = shoulderY - 0.01;
-    const shoulderEnd = Math.max(shoulderStart + 0.14, Math.min(0.94, hipY + 0.06));
-    const shoulderToHip = 1 - ramp(y, shoulderStart, shoulderEnd);
-    // Active strictly on ribcage/chest/waist/hips: 0 above neckY so the head never gets squished by ribcage turn.
-    const torsoEnd = Math.max(hipY + 0.04, Math.min(0.96, hipY + 0.08));
-    const torsoBand =
-      ramp(y, headPivot.y - 0.015, shoulderY + 0.025) *
-      (1 - ramp(y, Math.min(hipY - 0.03, torsoEnd - 0.08), torsoEnd));
+    // upperZ is 1 above shoulders, ramps smoothly to 0 AT bendPivotY, and is identically 0 on pelvis/thighs/legs!
+    const upperZ = 1 - ramp(y, shoulderY, bendPivotY);
+    // ribcageBell is 0 on the head (head stays centered on BodyX!) and 0 below bendPivotY (legs stay planted!).
+    const ribcageBell =
+      ramp(y, headPivot.y - 0.005, shoulderY + 0.03) *
+      (1 - ramp(y, waistY - 0.01, bendPivotY));
+    const verticalCushion = 1 - ramp(y, waistY, ankleY);
     const chestBell = Math.exp(-(((y - bustY) / Math.max(0.075, bustCenter.h)) ** 2));
 
-    // 1. 3D Cylindrical Torso Yaw (BodyAngleX): monotonic near-wide / far-foreshortened perspective
-    const u = (x - cx) / (torsoRx * 1.25);
-    const cylYaw = tX * 0.28 * torsoBand;
-    const { uOut } = projectSphericalU(u, cylYaw, 1.38);
-    let x1 = x + (uOut - u) * torsoRx * 1.25 + tX * torsoRx * 0.20 * upper;
-    let y1 = y - tX * Math.tanh(u) * torsoRx * 0.085 * aspect * torsoBand;
+    // 1. In-place Ribcage Turn (BodyAngleX): smooth horizontal chest/waist parallax with zero head shear or leg bend
+    let x1 =
+      x +
+      tX * torsoRx * (0.12 * ribcageBell + 0.025 * upperZ) -
+      Math.abs(tX) * (x - cx) * 0.028 * ribcageBell;
+    let y1 = y;
 
-    // 2. Deep Forward Bow / Lean Back (BodyAngleY ∈ [-15, +10]) with natural perspective foreshortening
-    const bowDrop = bow * Math.max(0.048, bustCenter.h * 0.56);
-    const backLift = leanBack * Math.max(0.026, bustCenter.h * 0.30);
-    y1 += (bowDrop - backLift) * (0.25 * upper + 0.75 * shoulderToHip);
-    x1 += (x1 - cx) * ((0.040 * bow - 0.022 * leanBack) * shoulderToHip);
+    // 2. Smooth Anatomical Bow / Back Lean (BodyAngleY ∈ [-15, +10]): vertical cushion + subtle chest fullness
+    const bowDrop = bow * Math.max(0.026, bodyFaceWY * 0.34);
+    const backLift = leanBack * Math.max(0.014, bodyFaceWY * 0.16);
+    y1 += (bowDrop - backLift) * verticalCushion + bow * 0.006 * ribcageBell;
+    x1 += (x1 - cx) * ((0.020 * bow - 0.012 * leanBack) * ribcageBell);
 
-    // 3. Circular-Arc Side Bend (BodyAngleZ) around pelvis pivot (keeps belts/waistlines straight, never wavy!)
-    const theta = tZ * ((9.5 * Math.PI) / 180) * upper;
+    // 3. Pure Cantilever Side Tilt (BodyAngleZ) strictly above bendPivotY (0.0px leg displacement below bendPivotY!)
+    const theta = tZ * ((4.2 * Math.PI) / 180) * upperZ;
     const cosT = Math.cos(theta);
     const sinT = Math.sin(theta);
     const px = (x1 - cx) * aspect;
-    const py = y1 - hipY;
+    const py = y1 - bendPivotY;
     let x2 = cx + (px * cosT - py * sinT) / aspect;
-    let y2 = hipY + (px * sinT + py * cosT);
+    let y2 = bendPivotY + (px * sinT + py * cosT);
 
     // 4. Breathing expansion & gentle shoulder lift
-    x2 += (x2 - cx) * chestBell * 0.016 * inhale;
-    y2 -= (0.0020 * upper + 0.0028 * chestBell) * inhale;
+    x2 += (x2 - cx) * chestBell * 0.014 * inhale;
+    y2 -= (0.0018 * upperZ + 0.0025 * chestBell) * inhale;
     return [x2, y2];
   };
 
@@ -351,7 +350,7 @@ function buildWarps(
   const warps: Warp[] = [bodyWarp];
   const [bodyAngleX, bodyAngleY, bodyAngleZ] = params.torso;
 
-  // Multi-layer 2.5D Body Depth Sub-Warps (parented inside WarpBody so all layers share the exact base spine/waist curve!):
+  // Coherent Multi-layer 2.5D Body Depth Sub-Warps (restrained interior depth so garments NEVER slip off shoulders/waist!):
   if (layers.some((l) => !followsHead(l) && !isRigidBodyAccessory(l) && l.part.role === 'skirt_back')) {
     indices.bodyBack = warps.length;
     warps.push(
@@ -359,10 +358,10 @@ function buildWarps(
         const tX = Math.max(-1, Math.min(1, ax / 10));
         const bow = Math.max(0, -Math.max(-1, ay / 15));
         const leanBack = Math.max(0, Math.min(1, ay / 10));
-        const backDepth = ramp(y, headPivot.y, shoulderY + 0.05) * (1 - ramp(y, hipY + 0.06, 0.97));
+        const backDepth = ramp(y, shoulderY + 0.02, bustY + 0.04) * (1 - ramp(y, bendPivotY, ankleY));
         return [
-          x - tX * torsoRx * 0.13 * backDepth,
-          y + (-bow * 0.009 + leanBack * 0.005) * backDepth,
+          x - tX * torsoRx * 0.035 * backDepth,
+          y + (-bow * 0.004 + leanBack * 0.002) * backDepth,
         ];
       })
     );
@@ -382,28 +381,26 @@ function buildWarps(
         const tX = Math.max(-1, Math.min(1, ax / 10));
         const bow = Math.max(0, -Math.max(-1, ay / 15));
         const tZ = Math.max(-1, Math.min(1, az / 10));
-        // Strictly 0 at shoulder socket so arm NEVER separates from shoulder!
-        const armFollow = ramp(y, shoulderY - 0.01, shoulderY + 0.09);
+        // Strictly 0 across shoulder socket; gentle natural forearm hang below shoulder
+        const armFollow = ramp(y, shoulderY + 0.01, shoulderY + 0.12);
         const farness = Math.max(0, -sideSign * tX);
         const nearness = Math.max(0, sideSign * tX);
-        const sX = 1 - 0.14 * farness * armFollow + 0.06 * nearness * armFollow;
+        const sX = 1 - 0.04 * farness * armFollow + 0.025 * nearness * armFollow;
         let dx = (x - shX) * sX;
-        let dy = (y - shoulderY) * (1 - 0.025 * bow * armFollow);
-        // Gravity pendulum counter-hang when torso bends sideways (BodyAngleZ)
-        const hangRad = -tZ * ((4.5 * Math.PI) / 180) * armFollow;
+        let dy = (y - shoulderY) * (1 - 0.012 * bow * armFollow);
+        const hangRad = -tZ * ((1.8 * Math.PI) / 180) * armFollow;
         const px = dx * aspect;
         const rxA = px * Math.cos(hangRad) - dy * Math.sin(hangRad);
         const ryA = px * Math.sin(hangRad) + dy * Math.cos(hangRad);
         dx = rxA / aspect;
         dy = ryA;
-        // Depth orbital shift: far arm tucks behind ribcage, near arm opens slightly forward
-        dx += sideSign * (-0.015 * torsoRx * farness + 0.020 * torsoRx * nearness - 0.012 * bow) * armFollow;
+        dx += sideSign * (-0.006 * torsoRx * farness + 0.008 * torsoRx * nearness - 0.004 * bow) * armFollow;
         return [shX + dx, shoulderY + dy];
       })
     );
   }
 
-  // Bodice / Chest inner garment with ZERO-SKIN-LEAK waist-seam lock & coverage bleed!
+  // Bodice / Chest inner garment: locked at shoulders & waist seam (zero skin exposure, zero shoulder slip!)
   if (layers.some((l) => !followsHead(l) && !isRigidBodyAccessory(l) && l.part.role === 'outfit_inner')) {
     indices.bodyChest = warps.length;
     const chestH = Math.max(0.06, waistY - shoulderY);
@@ -413,26 +410,26 @@ function buildWarps(
         const bow = Math.max(0, -Math.max(-1, ay / 15));
         const leanBack = Math.max(0, Math.min(1, ay / 10));
         const stress = Math.min(1, Math.abs(tX) * 0.7 + bow * 0.8);
-        const chestCore = Math.exp(-(((y - bustY) / (chestH * 0.85)) ** 2));
-        // Taper independent front parallax down near waist seam so lower bodice edge stays hermetically sealed over torso/skirt!
-        const hemLock = ramp(y, bustY + chestH * 0.22, waistY + 0.015);
-        const parallaxEnv = chestCore * (1 - 0.85 * hemLock);
+        const shoulderLock = ramp(y, shoulderY + 0.01, shoulderY + chestH * 0.35);
+        const hemLock = ramp(y, bustY + chestH * 0.20, waistY + 0.01);
+        const chestCore = Math.exp(-(((y - bustY) / (chestH * 0.75)) ** 2));
+        const parallaxEnv = chestCore * shoulderLock * (1 - 0.90 * hemLock);
         const seamBleed = hemLock * stress;
         const outX =
           x +
-          tX * torsoRx * 0.11 * parallaxEnv +
-          (x - cx) * (0.016 * chestCore * inhale + 0.018 * seamBleed);
+          tX * torsoRx * 0.035 * parallaxEnv +
+          (x - cx) * (0.014 * chestCore * inhale + 0.012 * seamBleed);
         const outY =
           y +
-          (bow * 0.007 - leanBack * 0.004) * parallaxEnv +
-          0.003 * seamBleed -
-          0.0025 * chestCore * inhale;
+          (bow * 0.004 - leanBack * 0.002) * parallaxEnv +
+          0.002 * seamBleed -
+          0.0020 * chestCore * inhale;
         return [outX, outY];
       })
     );
   }
 
-  // Outer shawl / collar / cloak front: anchored tightly at collar top, rich front parallax across drape!
+  // Outer shawl / collar / cloak front: strictly 0 slip across neck & bare shoulders, subtle front drape below bust!
   if (layers.some((l) => !followsHead(l) && !isRigidBodyAccessory(l) && l.part.role === 'outfit_outer')) {
     indices.bodyOuter = warps.length;
     warps.push(
@@ -440,16 +437,16 @@ function buildWarps(
         const tX = Math.max(-1, Math.min(1, ax / 10));
         const bow = Math.max(0, -Math.max(-1, ay / 15));
         const tZ = Math.max(-1, Math.min(1, az / 10));
-        const outerFollow = ramp(y, headPivot.y - 0.005, shoulderY + 0.045);
+        const outerFollow = ramp(y, shoulderY + 0.03, bustY + 0.04) * (1 - ramp(y, bendPivotY + 0.05, ankleY));
         return [
-          x + tX * torsoRx * 0.10 * outerFollow + tZ * 0.005 * outerFollow * ramp(y, shoulderY, hipY),
-          y + bow * 0.008 * outerFollow,
+          x + tX * torsoRx * 0.038 * outerFollow + tZ * 0.0025 * outerFollow,
+          y + bow * 0.004 * outerFollow,
         ];
       })
     );
   }
 
-  // Front flowing skirt: waist top strictly locked to WarpBody (zero waist gap!), lush 3D flare & gravity drape below!
+  // Front flowing skirt: waist top strictly locked to WarpBody, natural subtle hem flare below waist!
   if (layers.some((l) => !followsHead(l) && !isRigidBodyAccessory(l) && l.part.role === 'skirt_front')) {
     indices.bodySkirt = warps.length;
     warps.push(
@@ -457,28 +454,24 @@ function buildWarps(
         const tX = Math.max(-1, Math.min(1, ax / 10));
         const bow = Math.max(0, -Math.max(-1, ay / 15));
         const tZ = Math.max(-1, Math.min(1, az / 10));
-        const hemWeight = ramp(y, waistY - 0.008, hipY + 0.08);
+        const hemWeight = ramp(y, waistY, bendPivotY + 0.08) * (1 - ramp(y, ankleY - 0.04, ankleY + 0.04));
         return [
-          x + tX * torsoRx * 0.10 * hemWeight + (x - cx) * 0.032 * bow * hemWeight + tZ * 0.008 * hemWeight,
-          y + bow * 0.011 * hemWeight,
+          x + tX * torsoRx * 0.032 * hemWeight + (x - cx) * 0.016 * bow * hemWeight + tZ * 0.003 * hemWeight,
+          y + bow * 0.005 * hemWeight,
         ];
       })
     );
   }
 
-  // Rigid-Soft Separation (Direct Architectural Fix for Wavy Belts/Bows/Brooches under 3-Axis Body XYZ):
-  // Every rigid torso accent gets a pure rigid-body affine tangent frame evaluated at its anchor on WarpBody —
-  // mathematically guaranteeing straight edges stay straight, zero waviness, and zero triangle flips!
+  // Rigid-Soft Separation: pure affine tangent frame welded to the exact underlying garment anchor!
   let rigidSeq = 0;
   for (const layer of layers) {
     if (!isRigidBodyAccessory(layer)) continue;
     const ax0 = layer.part.pivot?.x ?? (layer.left + layer.right) / (2 * width);
     const ay0 = layer.part.pivot?.y ?? (layer.top + layer.bottom) / (2 * height);
-    // Match the exact underlying garment's surface parallax (collar/shawl at upper chest vs waist/skirt seam)
-    // so rigid brooches and waist bows stay 100% pixel-welded to their ribbon knots and collar V-tips!
     const isChestLevel = ay0 < waistY - 0.02;
-    const outerFollowAtAnchor = ramp(ay0, headPivot.y - 0.005, shoulderY + 0.045);
-    const skirtFollowAtAnchor = ramp(ay0, waistY - 0.008, hipY + 0.08);
+    const outerFollowAtAnchor = ramp(ay0, shoulderY + 0.03, bustY + 0.04) * (1 - ramp(ay0, bendPivotY + 0.05, ankleY));
+    const skirtFollowAtAnchor = ramp(ay0, waistY, bendPivotY + 0.08) * (1 - ramp(ay0, ankleY - 0.04, ankleY + 0.04));
     const eps = 0.025;
     const warpIdx = warps.length;
     indices.rigidBodyByLayer.set(layer, warpIdx);
@@ -489,13 +482,12 @@ function buildWarps(
         const tZ = Math.max(-1, Math.min(1, az / 10));
         const bow = Math.max(0, -tY);
 
-        // Compute the exact pre-WarpBody anchor coordinate on the host garment layer so rigid ornament stays welded!
         const hostX = isChestLevel
-          ? ax0 + tX * torsoRx * 0.10 * outerFollowAtAnchor + tZ * 0.005 * outerFollowAtAnchor * ramp(ay0, shoulderY, hipY)
-          : ax0 + tX * torsoRx * 0.10 * skirtFollowAtAnchor + (ax0 - cx) * 0.032 * bow * skirtFollowAtAnchor + tZ * 0.008 * skirtFollowAtAnchor;
+          ? ax0 + tX * torsoRx * 0.038 * outerFollowAtAnchor + tZ * 0.0025 * outerFollowAtAnchor
+          : ax0 + tX * torsoRx * 0.032 * skirtFollowAtAnchor + (ax0 - cx) * 0.016 * bow * skirtFollowAtAnchor + tZ * 0.003 * skirtFollowAtAnchor;
         const hostY = isChestLevel
-          ? ay0 + bow * 0.008 * outerFollowAtAnchor
-          : ay0 + bow * 0.011 * skirtFollowAtAnchor;
+          ? ay0 + bow * 0.004 * outerFollowAtAnchor
+          : ay0 + bow * 0.005 * skirtFollowAtAnchor;
 
         const [anchorX, anchorY] = evalBodyNormalized(hostX, hostY, ax, ay, az, inhale);
         const [pRx, pRy] = evalBodyNormalized(hostX + eps, hostY, ax, ay, az, inhale);
@@ -505,12 +497,11 @@ function buildWarps(
 
         const tx = ((pRx - pLx) / (2 * eps)) * aspect;
         const ty = (pRy - pLy) / (2 * eps);
-        const rawTheta = Math.atan2(ty, tx);
-        const theta = Math.max(-0.35, Math.min(0.35, rawTheta));
-        const sX = Math.max(0.80, Math.min(1.08, Math.hypot(tx, ty) / aspect));
+        const theta = Math.max(-0.20, Math.min(0.20, Math.atan2(ty, tx)));
+        const sX = Math.max(0.92, Math.min(1.04, Math.hypot(tx, ty) / aspect));
         const sY = Math.max(
-          0.84,
-          Math.min(1.06, Math.hypot(((pDx - pUx) / (2 * eps)) * aspect, (pDy - pUy) / (2 * eps)))
+          0.92,
+          Math.min(1.04, Math.hypot(((pDx - pUx) / (2 * eps)) * aspect, (pDy - pUy) / (2 * eps)))
         );
 
         const dx = (x - ax0) * aspect * sX;

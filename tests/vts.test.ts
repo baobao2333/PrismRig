@@ -888,6 +888,8 @@ test('browser QA audit sheet compiles RuntimeRig, checks 144 extreme Body XYZ co
 
   assert.equal(report.stats.combosChecked, 144);
   assert.equal(report.stats.flippedTriangles, 0);
+  assert.ok(report.stats.maxLegHorizDriftPx <= 0.5, `Expected grounded legs (<0.5px drift), got ${report.stats.maxLegHorizDriftPx}`);
+  assert.ok(report.stats.maxShoulderSlipPx <= 1.0, `Expected coherent shoulder seam (<1px slip), got ${report.stats.maxShoulderSlipPx}`);
   assert.deepEqual(report.stats.bodyYKeys, [-15, -10, 0, 10]);
   assert.equal(report.stats.rigidWarpCount, 1);
   assert.equal(report.grid12.rgba.length, report.grid12.width * report.grid12.height * 4);

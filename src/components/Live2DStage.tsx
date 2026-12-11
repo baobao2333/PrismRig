@@ -276,8 +276,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         target.angleZ = Math.max(-30, Math.min(30, base.angleZ + mx * 6.5));
         target.eyeBallX = Math.max(-1, Math.min(1, base.eyeBallX + mx * 0.95));
         target.eyeBallY = Math.max(-1, Math.min(1, base.eyeBallY - my * 0.85));
-        target.bodyAngleX = Math.max(-10, Math.min(10, base.bodyAngleX + mx * 3.4));
-        target.bodyAngleZ = Math.max(-10, Math.min(10, base.bodyAngleZ + mx * 2.0));
+        target.bodyAngleX = Math.max(-10, Math.min(10, base.bodyAngleX + mx * 7.5));
+        target.bodyAngleY = Math.max(-15, Math.min(10, (base.bodyAngleY ?? 0) - my * (my > 0 ? 11.5 : 7.0)));
+        target.bodyAngleZ = Math.max(-10, Math.min(10, base.bodyAngleZ + mx * 4.5));
       }
 
       // 2.5) Subtle continuous organic sway between dock combos so the character always feels alive

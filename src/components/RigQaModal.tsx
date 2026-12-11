@@ -128,7 +128,16 @@ export const RigQaModal: React.FC<RigQaModalProps> = ({
                 ) : (
                   <AlertTriangle className="w-3.5 h-3.5" />
                 )}
-                {stats.combosChecked} 组极端组合 · {stats.flippedTriangles} 三角形翻转
+                {stats.combosChecked} 组极端组合 · {stats.flippedTriangles} 翻转
+              </span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-mono-num ${
+                  stats.maxLegHorizDriftPx <= 1 && stats.maxShoulderSlipPx <= 4
+                    ? 'bg-[#DCFCE7] text-[#15803D] font-semibold'
+                    : 'bg-[#FEF3C7] text-[#B45309] font-semibold'
+                }`}
+              >
+                下肢偏移 {stats.maxLegHorizDriftPx}px · 肩部滑移 {stats.maxShoulderSlipPx}px
               </span>
               <span className="rounded-full bg-white border border-[#E2DDD3] px-2.5 py-0.5 font-mono-num text-[#3B3834]">
                 BodyY: [{stats.bodyYKeys.join(', ')}]

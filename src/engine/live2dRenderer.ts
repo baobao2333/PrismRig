@@ -745,7 +745,7 @@ export class Live2DWebGLRenderer {
     const bodyY = rawBodyY >= 0 ? Math.min(1, rawBodyY / 10.0) : Math.max(-1, rawBodyY / 15.0);
     const bodyBow = Math.max(0, -bodyY);
     const bodyBackLean = Math.max(0, bodyY);
-    const bodyZRad = ((p.bodyAngleZ * Math.PI) / 180.0) * 0.95;
+    const bodyZRad = ((p.bodyAngleZ / 10.0) * (4.2 * Math.PI)) / 180.0;
 
     const headBlend = part.followHead;
     const sinH = Math.sin(azRad * headBlend);
@@ -966,36 +966,41 @@ export class Live2DWebGLRenderer {
         y -= p.breath * 0.0075;
       }
 
-      // 5) Global 3D Body XYZ (deep forward lean Y=-15..+10, cylindrical torso turn, grounded hip pivot)
+      // 5) Anatomical Commercial Body XYZ (calibrated to Aiduo 3.0: zero leg bend, in-place ribcage turn, smooth bow)
       {
         const spineX = lm.headPivot.x;
         const shoulderY = lm.headPivot.y + Math.max(0.025, Ry * 0.45);
-        const waistY = lm.bustCenter.y + Math.max(0.06, lm.bustCenter.h * 0.72);
-        const hipY = Math.min(0.88, waistY + Math.max(0.09, lm.bustCenter.h * 1.05));
-        const upperStart = waistY - 0.02;
-        const upperEnd = Math.max(upperStart + 0.12, Math.min(0.96, hipY + 0.1));
-        const upper = 1.0 - smoothstep(upperStart, upperEnd, uy);
-        const shoulderStart = shoulderY - 0.01;
-        const shoulderEnd = Math.max(shoulderStart + 0.14, Math.min(0.94, hipY + 0.06));
-        const shoulderToHip = 1.0 - smoothstep(shoulderStart, shoulderEnd, uy);
-        const torsoRx = Math.max(lm.bustCenter.w * 0.65, Rx * 1.55, 0.08);
-        const bendAngle = bodyZRad * upper;
+        const waistY = lm.bustCenter.y + Math.max(0.055, lm.bustCenter.h * 0.68);
+        const bendPivotY = Math.min(0.92, Math.max(shoulderY + 0.1, waistY + Math.max(0.035, lm.bustCenter.h * 0.35)));
+        const ankleY = Math.min(0.97, Math.max(bendPivotY + 0.14, bendPivotY + lm.bustCenter.h * 2.4));
+        // upperZ hits 0.000 strictly AT bendPivotY so pelvis/thighs/legs never bend into S-curves!
+        const upperZ = 1.0 - smoothstep(shoulderY, bendPivotY, uy);
+        const ribcageBell =
+          smoothstep(lm.headPivot.y - 0.005, shoulderY + 0.03, uy) *
+          (1.0 - smoothstep(waistY - 0.01, bendPivotY, uy));
+        const verticalCushion = 1.0 - smoothstep(waistY, ankleY, uy);
+        const torsoRx = Math.max(lm.bustCenter.w * 0.6, Rx * 1.45, 0.075);
+        const bodyFaceWY = 2 * Rx * aspect;
+        const bendAngle = bodyZRad * upperZ;
         const cB = Math.cos(bendAngle);
         const sB = Math.sin(bendAngle);
         const depthFactor =
           part.role === 'skirt_back'
-            ? -0.09
+            ? -0.025
             : part.role === 'outfit_outer' || part.rigid
-            ? 0.08
+            ? 0.028
             : part.role === 'outfit_inner'
-            ? 0.05
+            ? 0.022
             : 0;
-        const bowDrop = bodyBow * Math.max(0.048, lm.bustCenter.h * 0.56);
-        const backLift = bodyBackLean * Math.max(0.026, lm.bustCenter.h * 0.3);
-        let tx = x + bodyX * torsoRx * (0.20 + depthFactor) * upper;
-        let ty = y + (bowDrop - backLift) * (0.25 * upper + 0.75 * shoulderToHip);
-        tx += (tx - spineX) * ((0.04 * bodyBow - 0.022 * bodyBackLean) * shoulderToHip);
-        const [bx, by] = rotateIsotropic(tx, ty, spineX, hipY, cB, sB, aspect);
+        const bowDrop = bodyBow * Math.max(0.026, bodyFaceWY * 0.34);
+        const backLift = bodyBackLean * Math.max(0.014, bodyFaceWY * 0.16);
+        let tx =
+          x +
+          bodyX * torsoRx * ((0.12 + depthFactor) * ribcageBell + 0.025 * upperZ) -
+          Math.abs(bodyX) * (x - spineX) * 0.028 * ribcageBell;
+        const ty = y + (bowDrop - backLift) * verticalCushion + bodyBow * 0.006 * ribcageBell;
+        tx += (tx - spineX) * ((0.02 * bodyBow - 0.012 * bodyBackLean) * ribcageBell);
+        const [bx, by] = rotateIsotropic(tx, ty, spineX, bendPivotY, cB, sB, aspect);
         x = bx;
         y = by;
       }

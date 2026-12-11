@@ -18,6 +18,8 @@ export interface RigQaStats {
   bodyYKeys: number[];
   combosChecked: number;
   flippedTriangles: number;
+  maxLegHorizDriftPx: number;
+  maxShoulderSlipPx: number;
   rigidWarpCount: number;
   toggleParams: string[];
 }
@@ -317,15 +319,21 @@ function renderRigCell(
   }
 }
 
-function countFlippedTriangles(rig: RuntimeRig): { combos: number; flipped: number } {
+function countFlippedTriangles(
+  rig: RuntimeRig,
+  bendPivotY: number,
+  shoulderY: number,
+  cxNorm: number
+): { combos: number; flipped: number; maxLegHorizDriftPx: number; maxShoulderSlipPx: number } {
   const baseGrids = rig.warps.map((w) => evalGeo(w.axes, w.frames, {}));
   const bodyMeshes = rig.meshes.filter((m) => /(body|skirt|neck|arm|outfit|accessory)/i.test(m.id));
   const canvasW = rig.width;
   const canvasH = rig.height;
   const sc = 2 / Math.max(canvasW, canvasH);
+  const legThresholdPx = (bendPivotY + 0.015) * canvasH;
 
-  // Cache rest-pose triangle signed areas
-  const restAreas = bodyMeshes.map((m) => {
+  // Cache rest-pose triangle signed areas & vertex positions
+  const restData = bodyMeshes.map((m) => {
     const lp0 = evalGeo(m.axes, m.frames, {});
     const n = lp0.length / 2;
     const x0 = new Float32Array(n);
@@ -340,11 +348,16 @@ function countFlippedTriangles(rig: RuntimeRig): { combos: number; flipped: numb
       const a = m.indices[t], b = m.indices[t + 1], c = m.indices[t + 2];
       areas[t / 3] = (x0[b] - x0[a]) * (y0[c] - y0[a]) - (y0[b] - y0[a]) * (x0[c] - x0[a]);
     }
-    return areas;
+    return { x0, y0, areas, isBaseBody: /body(_base)?$/i.test(m.id) };
   });
+
+  const bodyWarpIdx = rig.warps.findIndex((w) => w.id === 'WarpBody');
+  const outerWarpIdx = rig.warps.findIndex((w) => w.id === 'WarpBodyOuter');
 
   let combos = 0;
   let flipped = 0;
+  let maxLegHorizDriftPx = 0;
+  let maxShoulderSlipPx = 0;
   const xs = [-10, 0, 10];
   const ys = [-15, -10, 0, 10];
   for (const z of [10, -10]) {
@@ -355,18 +368,31 @@ function countFlippedTriangles(rig: RuntimeRig): { combos: number; flipped: numb
             combos++;
             const params = { ParamBodyAngleX: x, ParamBodyAngleY: y, ParamBodyAngleZ: z, ParamBreath: br, ParamHairBack: hb };
             const grids = rig.warps.map((w) => evalGeo(w.axes, w.frames, params));
+
+            if (bodyWarpIdx >= 0 && outerWarpIdx >= 0) {
+              const [bx] = mapChain(rig.warps, grids, bodyWarpIdx, cxNorm, shoulderY);
+              const [ox] = mapChain(rig.warps, grids, outerWarpIdx, cxNorm, shoulderY);
+              const slipPx = Math.abs(ox - bx) / sc;
+              if (slipPx > maxShoulderSlipPx) maxShoulderSlipPx = slipPx;
+            }
+
             for (let mi = 0; mi < bodyMeshes.length; mi++) {
               const m = bodyMeshes[mi];
               const lp = evalGeo(m.axes, m.frames, params);
               const n = lp.length / 2;
               const x1 = new Float32Array(n);
               const y1 = new Float32Array(n);
+              const rd = restData[mi];
               for (let v = 0; v < n; v++) {
                 const [wx, wy] = mapChain(rig.warps, grids, m.parent, lp[v * 2], lp[v * 2 + 1]);
                 x1[v] = (wx / (canvasW * sc) + 0.5) * canvasW;
                 y1[v] = (wy / (canvasH * sc) + 0.5) * canvasH;
+                if (rd.isBaseBody && rd.y0[v] >= legThresholdPx) {
+                  const legDx = Math.abs(x1[v] - rd.x0[v]);
+                  if (legDx > maxLegHorizDriftPx) maxLegHorizDriftPx = legDx;
+                }
               }
-              const rA = restAreas[mi];
+              const rA = rd.areas;
               for (let t = 0; t < m.indices.length; t += 3) {
                 const a = m.indices[t], b = m.indices[t + 1], c = m.indices[t + 2];
                 const area1 = (x1[b] - x1[a]) * (y1[c] - y1[a]) - (y1[b] - y1[a]) * (x1[c] - x1[a]);
@@ -378,7 +404,12 @@ function countFlippedTriangles(rig: RuntimeRig): { combos: number; flipped: numb
       }
     }
   }
-  return { combos, flipped };
+  return {
+    combos,
+    flipped,
+    maxLegHorizDriftPx: +maxLegHorizDriftPx.toFixed(2),
+    maxShoulderSlipPx: +maxShoulderSlipPx.toFixed(2),
+  };
 }
 
 /**
@@ -400,7 +431,15 @@ export function generateRigQaAudit(
   const pages = Array.from({ length: pageCount }, (_, p) => drawAtlasPage(tiles, p, size, width));
   const rig = buildRuntimeRig(width, height, lm, tiles, size, { maxYawDeg: input.maxYawDeg });
 
-  const { combos, flipped } = countFlippedTriangles(rig);
+  const shoulderY = lm.headPivot.y + Math.max(0.025, lm.faceRadius.ry * 0.45);
+  const waistY = lm.bustCenter.y + Math.max(0.055, lm.bustCenter.h * 0.68);
+  const bendPivotY = Math.min(0.92, Math.max(shoulderY + 0.1, waistY + Math.max(0.035, lm.bustCenter.h * 0.35)));
+  const { combos, flipped, maxLegHorizDriftPx, maxShoulderSlipPx } = countFlippedTriangles(
+    rig,
+    bendPivotY,
+    shoulderY,
+    lm.headPivot.x
+  );
 
   // Auto-frame crops from landmarks
   const bodyCrop = {
@@ -497,6 +536,8 @@ export function generateRigQaAudit(
       bodyYKeys: bodyYParam ? [...bodyYParam.keys] : [],
       combosChecked: combos,
       flippedTriangles: flipped,
+      maxLegHorizDriftPx,
+      maxShoulderSlipPx,
       rigidWarpCount: rig.warps.filter((w) => w.id.startsWith('WarpBodyRigid')).length,
       toggleParams,
     },

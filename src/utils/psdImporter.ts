@@ -61,6 +61,13 @@ function measureAlphaBounds(buf: Uint8ClampedArray, w: number, h: number): Bound
   };
 }
 
+function alphaMaskOf(buf: Uint8ClampedArray): Float32Array {
+  const n = buf.length / 4;
+  const m = new Float32Array(n);
+  for (let p = 0; p < n; p++) m[p] = buf[p * 4 + 3] / 255;
+  return m;
+}
+
 function compositeLeafArea(
   dst: Uint8ClampedArray,
   dw: number,
@@ -172,6 +179,8 @@ function blendRgbaBuffers(
   }
 }
 
+const DRAFT_OR_REF_RE = /^(参考|草稿|废稿|头部补全|补全|截图|背景|线稿备份|.*正向本体|sketch|draft|ref|reference|background|bg)$/i;
+
 function renderSubtree(
   layers: Layer[],
   dw: number,
@@ -185,6 +194,8 @@ function renderSubtree(
   const buf = new Uint8ClampedArray(dw * dh * 4);
   let lastBase: Float32Array | null = null;
   for (const l of layers) {
+    const nm = (l.name || '').trim();
+    if (DRAFT_OR_REF_RE.test(nm)) continue;
     if (l.hidden && !includeHiddenTop) continue;
     const op = includeHiddenTop && l.hidden ? 1 : (l.opacity ?? 1);
     const isMul = parentMul || l.blendMode === 'multiply';
@@ -202,11 +213,9 @@ function renderSubtree(
       if (!l.clipping) {
         const tmp = new Uint8ClampedArray(dw * dh * 4);
         compositeLeafArea(tmp, dw, dh, sx, sy, l, op * parentOp, null, false);
-        const ba = new Float32Array(dw * dh);
-        for (let p = 0; p < dw * dh; p++) ba[p] = tmp[p * 4 + 3] / 255;
-        lastBase = ba;
+        lastBase = alphaMaskOf(tmp);
       }
-      compositeLeafArea(buf, dw, dh, sx, sy, l, parentOp, clip, isMul);
+      compositeLeafArea(buf, dw, dh, sx, sy, l, op * parentOp, clip, isMul);
     }
   }
   return buf;
@@ -224,8 +233,9 @@ interface Classification {
   isExprMouth?: boolean;
 }
 
+const ROOT_CHARACTER_RE = /^(全身|人物|角色|立绘|模型|model|character|root)$/i;
 const CONTAINER_RE =
-  /^(全身|人物|角色|立绘|模型|model|character|root|头|头部|head|脸|脸部|face|表情|expression|躯干|身体|body|torso|服装|衣服|下层服装|outfit|clothes|前发|后发|侧发|双马尾|头发|hair|左眼|右眼|眼|眼睛|eyes?|嘴|嘴巴|口|mouth|腰间蝴蝶结)$/i;
+  /^(全身|人物|角色|立绘|模型|model|character|root|头|头部|head|脸|脸部|face|表情|expression|躯干|身体|body|torso|服装|衣服|下层服装|outfit|clothes|前发|后发|侧发|双马尾|头发|hair|左眼|右眼|眼|眼睛|eyes?|嘴|嘴巴|口|mouth|嘴内|眼瞳|眼皮|兔耳|兽耳|腰间蝴蝶结)$/i;
 
 const OPTIONAL_TOGGLE_RULES: Array<{ re: RegExp; param: string; label: string; isExpr?: boolean }> = [
   { re: /斗篷|披风|cloak|cape/i, param: 'ParamToggleCloak', label: '斗篷' },
@@ -235,8 +245,8 @@ const OPTIONAL_TOGGLE_RULES: Array<{ re: RegExp; param: string; label: string; i
   { re: /生气|愤怒|angry/i, param: 'ParamExprAngry', label: '生气表情', isExpr: true },
   { re: /害羞|脸红|blush.?expr/i, param: 'ParamExprShy', label: '害羞表情', isExpr: true },
   { re: /眼镜|glasses/i, param: 'ParamToggleGlasses', label: '眼镜' },
-  { re: /帽子|hat/i, param: 'ParamToggleHat', label: '帽子' },
-  { re: /外套|大衣|coat|jacket/i, param: 'ParamToggleCoat', label: '外套' },
+  { re: /^(帽子|hat)$/i, param: 'ParamToggleHat', label: '帽子' },
+  { re: /^(外套|大衣|coat|jacket)$/i, param: 'ParamToggleCoat', label: '外套' },
 ];
 
 function detectToggle(name: string, pathStr: string, hidden: boolean): {
@@ -245,9 +255,12 @@ function detectToggle(name: string, pathStr: string, hidden: boolean): {
   toggleDefault?: number;
   isExpr?: boolean;
 } {
+  // Never treat帽子未戴后 (hood resting behind cloak) as a separate Hat toggle; bind it to Cloak!
+  if (/帽子未戴/i.test(name) && hidden) {
+    return { toggleParam: 'ParamToggleCloak', toggleLabel: '斗篷', toggleDefault: 0 };
+  }
   for (const rule of OPTIONAL_TOGGLE_RULES) {
     if (rule.re.test(name) || (hidden && rule.re.test(pathStr))) {
-      // Only turn into a toggle if hidden by default OR explicitly an expression toggle
       if (hidden || rule.isExpr) {
         return {
           toggleParam: rule.param,
@@ -261,30 +274,56 @@ function detectToggle(name: string, pathStr: string, hidden: boolean): {
   return {};
 }
 
+function isStructuralContainerGroup(layer: Layer): boolean {
+  if (!Array.isArray(layer.children) || layer.children.length === 0) return false;
+  const nm = (layer.name || '').trim();
+  if (CONTAINER_RE.test(nm)) return true;
+  if (/前发|后发|侧发|双马尾|头顶|垂发|服装|衣服|后侧|衣装|outfit|hair|dress|costume/i.test(nm)) return true;
+  return layer.children.some((c) =>
+    /^(下层服装|裙子|胸部|披肩|领子|腰间蝴蝶结|兔头装饰|左眼|右眼|嘴|嘴内|脖子|左臂|右臂|刘海|前发|侧发|后发|后脑|头顶|呆毛|眼白|眼瞳|眼皮|脸|脸色|披肩后|领子后)$/i.test(
+      (c.name || '').trim()
+    )
+  );
+}
+
+function shouldRecurseGroup(layer: Layer, depth: number): boolean {
+  if (!Array.isArray(layer.children) || layer.children.length === 0) return false;
+  const nm = (layer.name || '').trim();
+  // Keep atomic multi-piece objects unified (do NOT explode shoes, chest brooch, collar, shawl, skirt, arms into tiny shards!)
+  if (/^(左鞋|右鞋|裙子|胸部|披肩|领子|兔头装饰|左臂|右臂|双腿|欧派|头顶|呆毛|左兔耳|右兔耳|发卡|哭泣表情|嘲笑表情|魔女-联觉-后侧)$/i.test(nm)) {
+    return false;
+  }
+  if (depth === 0 && ROOT_CHARACTER_RE.test(nm)) return true;
+  if (CONTAINER_RE.test(nm)) return true;
+  return layer.children.some((c) =>
+    /^(下层服装|裙子|胸部|披肩|领子|斗篷|腰间蝴蝶结|兔头装饰|左眼|右眼|嘴|脖子|左臂|右臂|刘海|左侧|右侧|后脑|呆毛|左兔耳|右兔耳|眼白|眼瞳|眼皮)$/i.test(
+      (c.name || '').trim()
+    )
+  );
+}
+
 function classifyLayer(name: string, ancestors: string[], hidden: boolean, layerMul: boolean): Classification {
   const full = [...ancestors, name].join('/');
-  const inHead = /头|脸|眼|眉|鼻|嘴|前发|侧发|后发|兔耳|兽耳|呆毛|发卡|head|face|eye|brow|nose|mouth|hair|ear/i.test(full);
-  const inBody = /躯干|身体|裙|胸|披肩|领子|臂|手|腿|鞋|斗篷|腰|body|torso|skirt|chest|bodice|shawl|collar|arm|leg|cloak|waist/i.test(full);
+  // Check body first when ancestors are explicitly inside an outfit/torso folder (so e.g. '兔头装饰' in outfit isn't misread as '头'!)
+  const ancestorStr = ancestors.join('/');
+  const strictlyInOutfitOrBody = /躯干|身体|服装|衣服|联觉|裙|胸|披肩|领子|腰|后侧|body|torso|outfit|clothes/i.test(ancestorStr);
+  const inHead =
+    !strictlyInOutfitOrBody &&
+    /头|脸|眼|眉|鼻|嘴|前发|侧发|后发|兔耳|兽耳|呆毛|发卡|head|face|eye|brow|nose|mouth|hair|ear/i.test(full);
+  const inBody =
+    strictlyInOutfitOrBody ||
+    /躯干|身体|裙|胸|披肩|领子|臂|手|腿|鞋|斗篷|腰|后侧|body|torso|skirt|chest|bodice|shawl|collar|arm|leg|cloak|waist/i.test(full);
   const isLeft = /左|left|_l\b|\bl_/i.test(name) || (/左|left/i.test(full) && !/右|right/i.test(name));
   const isRight = /右|right|_r\b|\br_/i.test(name) || (/右|right/i.test(full) && !/左|left/i.test(name));
   const toggle = detectToggle(name, full, hidden);
   const isShadow = /阴影|投影|shadow/i.test(name);
   const blendMode = layerMul || isShadow ? ('multiply' as const) : undefined;
 
-  // Toggle expressions on face
   if (toggle.isExpr) {
-    const isExprMouth = /嘴|口|mouth/i.test(name);
-    return {
-      role: 'custom',
-      followHead: 1,
-      physicsWeight: 0,
-      blendMode,
-      ...toggle,
-      isExprMouth,
-    };
+    const isExprMouth = /嘴|口|mouth|嘲笑/i.test(name);
+    return { role: 'custom', followHead: 1, physicsWeight: 0, blendMode, ...toggle, isExprMouth };
   }
 
-  // Head & facial features
   if (inHead && !inBody) {
     if (/兔耳|兽耳|猫耳|狐耳|animal.?ear|bunny.?ear/i.test(full)) {
       return { role: isRight ? 'animal_ear_r' : 'animal_ear_l', followHead: 1, physicsWeight: 0.45, blendMode, ...toggle };
@@ -298,33 +337,25 @@ function classifyLayer(name: string, ancestors: string[], hidden: boolean, layer
     if (/发饰|头饰|发箍|headpiece/i.test(name)) {
       return { role: 'headpiece', followHead: 1, physicsWeight: 0.1, blendMode, ...toggle };
     }
-    if (/眼白|sclera/i.test(name)) {
+    if (/眼白|眼睑阴影|眼球阴影|sclera/i.test(name) && /眼|eye/i.test(full)) {
       return { role: isRight ? 'eye_sclera_r' : 'eye_sclera_l', followHead: 1, physicsWeight: 0, ...toggle };
     }
     if (/高光|highlight/i.test(name) && /眼|eye/i.test(full)) {
       return { role: isRight ? 'eye_highlight_outer_r' : 'eye_highlight_outer_l', followHead: 1, physicsWeight: 0.3, ...toggle };
     }
-    if (/眼瞳|虹膜|瞳|iris|pupil/i.test(name)) {
+    if (/眼瞳|虹膜|瞳|iris|pupil/i.test(full) && /眼|eye/i.test(full) && !/眼皮|上眼皮|下眼皮/i.test(full)) {
       return { role: isRight ? 'eye_iris_r' : 'eye_iris_l', followHead: 1, physicsWeight: 0, ...toggle };
     }
-    if (/眼皮|睫毛|lash|lid/i.test(name) && /眼|eye/i.test(full)) {
+    if (/眼皮|睫毛|上眼皮|下眼皮|眼角|lash|lid/i.test(full) && /眼|eye/i.test(full)) {
       return { role: isRight ? 'eye_lash_r' : 'eye_lash_l', followHead: 1, physicsWeight: 0, ...toggle };
     }
     if (/闭眼|eye.?closed/i.test(name)) {
       return { role: 'eye_closed', followHead: 1, physicsWeight: 0, ...toggle };
     }
-    if (/左眼|eye.?l/i.test(name)) {
-      return { role: 'eye_l', followHead: 1, physicsWeight: 0, ...toggle };
-    }
-    if (/右眼|eye.?r/i.test(name)) {
-      return { role: 'eye_r', followHead: 1, physicsWeight: 0, ...toggle };
-    }
-    if (/眉|brow/i.test(name)) {
-      return { role: 'eyebrows', followHead: 1, physicsWeight: 0, ...toggle };
-    }
-    if (/鼻|nose/i.test(name)) {
-      return { role: 'nose', followHead: 1, physicsWeight: 0, ...toggle };
-    }
+    if (/左眼|eye.?l/i.test(name)) return { role: 'eye_l', followHead: 1, physicsWeight: 0, ...toggle };
+    if (/右眼|eye.?r/i.test(name)) return { role: 'eye_r', followHead: 1, physicsWeight: 0, ...toggle };
+    if (/眉|brow/i.test(name)) return { role: 'eyebrows', followHead: 1, physicsWeight: 0, ...toggle };
+    if (/鼻|nose/i.test(name)) return { role: 'nose', followHead: 1, physicsWeight: 0, ...toggle };
     if (/上嘴唇|upper.?lip/i.test(name)) return { role: 'mouth_lip_upper', followHead: 1, physicsWeight: 0, ...toggle };
     if (/下嘴唇|lower.?lip/i.test(name)) return { role: 'mouth_lip_lower', followHead: 1, physicsWeight: 0, ...toggle };
     if (/牙|teeth/i.test(name)) return { role: 'mouth_teeth', followHead: 1, physicsWeight: 0, ...toggle };
@@ -332,15 +363,18 @@ function classifyLayer(name: string, ancestors: string[], hidden: boolean, layer
     if (/嘴内|口腔|cavity/i.test(name)) return { role: 'mouth_cavity', followHead: 1, physicsWeight: 0, ...toggle };
     if (/张嘴|mouth.?open/i.test(name)) return { role: 'mouth_open', followHead: 1, physicsWeight: 0, ...toggle };
     if (/嘴|mouth/i.test(name)) return { role: 'mouth', followHead: 1, physicsWeight: 0, ...toggle };
-    if (/头顶|发包|crown/i.test(name)) return { role: 'hair_crown', followHead: 1, physicsWeight: 0, ...toggle };
-    if (/双马尾|马尾|twin.?tail|ponytail/i.test(full)) {
+    if (/头顶|发包|crown/i.test(full)) return { role: 'hair_crown', followHead: 1, physicsWeight: 0, ...toggle };
+    if ((/后发|双马尾|马尾|twin.?tail|ponytail/i.test(full)) && /^(左侧|右侧|左|右|left|right)$/i.test(name)) {
       return { role: isRight ? 'twin_tail_r' : 'twin_tail_l', followHead: 0.85, physicsWeight: 0.82, ...toggle };
     }
-    if (/侧发|鬓角|side.?hair/i.test(full)) {
-      return { role: isRight ? 'side_hair_r' : 'side_hair_l', followHead: 1, physicsWeight: 0.62, ...toggle };
+    if (/双马尾|twin.?tail/i.test(full)) {
+      return { role: isRight ? 'twin_tail_r' : 'twin_tail_l', followHead: 0.85, physicsWeight: 0.82, ...toggle };
     }
     if (/前发阴影|刘海阴影|hair.?cast/i.test(name)) {
       return { role: 'custom', followHead: 1, physicsWeight: 0, blendMode: 'multiply', ...toggle };
+    }
+    if (/侧发|鬓角|side.?hair/i.test(full) || (/前发/i.test(full) && /^(左侧|右侧)$/i.test(name))) {
+      return { role: isRight ? 'side_hair_r' : 'side_hair_l', followHead: 1, physicsWeight: 0.62, ...toggle };
     }
     if (/前发|刘海|bangs|front.?hair/i.test(full)) {
       return { role: 'front_hair', followHead: 1, physicsWeight: 0.52, blendMode, ...toggle };
@@ -354,30 +388,22 @@ function classifyLayer(name: string, ancestors: string[], hidden: boolean, layer
   }
 
   // Body & outfit parts (followHead = 0)
-  if (/脖子|颈|neck/i.test(name)) {
-    return { role: 'neck', followHead: 0, physicsWeight: 0, ...toggle };
-  }
-  if (/左臂|左手|arm.?l|left.?arm/i.test(name)) {
-    return { role: 'arm_l', followHead: 0, physicsWeight: 0, ...toggle };
-  }
-  if (/右臂|右手|arm.?r|right.?arm/i.test(name)) {
-    return { role: 'arm_r', followHead: 0, physicsWeight: 0, ...toggle };
-  }
+  if (/脖子|颈|neck/i.test(name)) return { role: 'neck', followHead: 0, physicsWeight: 0, ...toggle };
+  if (/左臂|arm.?l|left.?arm/i.test(name)) return { role: 'arm_l', followHead: 0, physicsWeight: 0, ...toggle };
+  if (/右臂|arm.?r|right.?arm/i.test(name)) return { role: 'arm_r', followHead: 0, physicsWeight: 0, ...toggle };
   if (/斗篷后|帽子未戴后|cloak.?back|cape.?back/i.test(name)) {
-    return { role: 'skirt_back', followHead: 0, physicsWeight: 0.30, ...toggle };
+    return { role: 'skirt_back', followHead: 0, physicsWeight: 0.3, ...toggle };
   }
   if (/后侧|领子后|披肩后|back.?collar|outfit.?back/i.test(full)) {
     return { role: 'skirt_back', followHead: 0, physicsWeight: 0, ...toggle };
   }
-  // Rigid-soft separation on bows/belts/brooches:
-  // Soft hanging tails (左带, 右带, 飘带, ribbon tail) stay soft skirt_front; rigid emblems/buckles/brooches/bow centers stay rigid!
   if (/左带|右带|飘带|ribbon.?tail/i.test(name) && !inHead) {
     return { role: 'skirt_front', followHead: 0, physicsWeight: 0.62, ...toggle };
   }
-  if (/胸针|徽章|勋章|兔头装饰|腰带|腰结|中心|左环|右环|brooch|emblem|buckle|belt/i.test(name) && !inHead) {
+  if (/胸针|徽章|勋章|兔头装饰|腰带|腰结|中心勋章|左环|右环|brooch|emblem|buckle|belt/i.test(name) && !inHead) {
     return { role: 'accessory', followHead: 0, physicsWeight: 0, rigid: true, ...toggle };
   }
-  if (/蝴蝶结|bow/i.test(name) && !inHead) {
+  if (/蝴蝶结|bow/i.test(name) && !inHead && !isShadow) {
     return { role: 'accessory', followHead: 0, physicsWeight: 0, rigid: true, ...toggle };
   }
   if (/裙|skirt/i.test(name)) {
@@ -389,12 +415,12 @@ function classifyLayer(name: string, ancestors: string[], hidden: boolean, layer
   if (/斗篷|披肩|领子|外套|shawl|collar|cloak|cape|coat|jacket/i.test(name)) {
     return { role: 'outfit_outer', followHead: 0, physicsWeight: 0, ...toggle };
   }
-  if (/躯干|身体|素体|腿|鞋|body|torso/i.test(full)) {
+  if (/躯干|身体|素体|腿|鞋|屁股|肚子|肩膀|胯|胖次|欧派|body|torso|shoe|leg/i.test(full)) {
     return { role: 'body_base', followHead: 0, physicsWeight: 0, ...toggle };
   }
 
   return {
-    role: inHead ? 'custom' : 'body',
+    role: inHead ? 'custom' : 'body_base',
     followHead: inHead ? 1 : 0,
     physicsWeight: 0,
     blendMode,
@@ -402,25 +428,8 @@ function classifyLayer(name: string, ancestors: string[], hidden: boolean, layer
   };
 }
 
-function shouldRecurseGroup(layer: Layer, depth: number): boolean {
-  if (!Array.isArray(layer.children) || layer.children.length === 0) return false;
-  const nm = (layer.name || '').trim();
-  if (depth === 0 && layer.children.length > 1) return true;
-  if (CONTAINER_RE.test(nm)) return true;
-  // Recurse into outfit folders if they contain distinct semantic sub-parts (e.g. 披肩, 领子, 斗篷, 下层服装)
-  const hasSemanticChildren = layer.children.some((c) =>
-    /^(下层服装|裙子|胸部|披肩|领子|斗篷|腰间蝴蝶结|兔头装饰|左眼|右眼|嘴|脖子|左臂|右臂|刘海|前发|侧发|后发|头顶|呆毛|兔耳|哭泣表情|嘲笑表情|眼白|眼瞳|眼皮|脸)$/i.test(
-      (c.name || '').trim()
-    )
-  );
-  if (hasSemanticChildren) return true;
-  return false;
-}
-
 export interface PsdImportOptions {
-  /** Max longest edge in pixels after crisp area-box downsampling (default 1600). */
   maxDim?: number;
-  /** Optional custom RGBA -> URL encoder (defaults to browser PNG Blob URL). */
   encodeRgbaUrl?: (rgba: Uint8ClampedArray, width: number, height: number) => Promise<string>;
 }
 
@@ -445,8 +454,70 @@ async function defaultBrowserEncodeRgbaUrl(
   return URL.createObjectURL(blob);
 }
 
+interface ExtractedItem {
+  name: string;
+  rgba: Uint8ClampedArray;
+  bounds: BoundsPx;
+  cls: Classification;
+  zOrder: number;
+}
+
+/**
+ * Coalesce fragmented skin/torso sub-pieces (e.g. 脸色+脸线+腮红 -> 1 unified head_base,
+ * 肩膀+肚子+胯+双腿+左鞋+右鞋 -> 1 unified body_base, 左环+右环+中心勋章 -> 1 rigid waist bow)
+ * so deformable meshes never crack along internal sub-layer boundaries!
+ */
+function coalesceFragmentedParts(raw: ExtractedItem[], dw: number, dh: number): ExtractedItem[] {
+  const mergeRoles = new Set<PartRole>(['head_base', 'body_base', 'eye_sclera_l', 'eye_sclera_r', 'eye_iris_l', 'eye_iris_r', 'eye_lash_l', 'eye_lash_r', 'eye_highlight_outer_l', 'eye_highlight_outer_r', 'eyebrows', 'mouth_teeth']);
+  const buckets = new Map<string, ExtractedItem>();
+  const result: ExtractedItem[] = [];
+
+  for (const item of raw) {
+    const canCoalesce =
+      !item.cls.toggleParam &&
+      (mergeRoles.has(item.cls.role) ||
+        (item.cls.rigid && /左环|右环|中心勋章/.test(item.name)) ||
+        (item.cls.role === 'skirt_front' && /左带|右带/.test(item.name)));
+
+    if (!canCoalesce) {
+      result.push(item);
+      continue;
+    }
+
+    const key = item.cls.rigid
+      ? 'rigid_waist_bow'
+      : item.cls.role === 'skirt_front' && /左带|右带/.test(item.name)
+      ? 'soft_waist_ribbon'
+      : `role_${item.cls.role}`;
+
+    const existing = buckets.get(key);
+    if (!existing) {
+      const clone: ExtractedItem = {
+        ...item,
+        name:
+          key === 'rigid_waist_bow'
+            ? '腰间蝴蝶结(刚体)'
+            : key === 'soft_waist_ribbon'
+            ? '腰结飘带(柔体)'
+            : item.cls.role === 'head_base'
+            ? '脸底与腮红'
+            : item.cls.role === 'body_base'
+            ? '躯干与双腿鞋袜'
+            : item.name,
+        rgba: new Uint8ClampedArray(item.rgba),
+      };
+      buckets.set(key, clone);
+      result.push(clone);
+    } else {
+      blendRgbaBuffers(existing.rgba, item.rgba, 1, null, item.cls.blendMode === 'multiply');
+      existing.bounds = measureAlphaBounds(existing.rgba, dw, dh);
+    }
+  }
+  return result;
+}
+
 function deriveLandmarksFromExtracted(
-  items: Array<{ cls: Classification; bounds: BoundsPx }>,
+  items: ExtractedItem[],
   dw: number,
   dh: number
 ): AvatarLandmarks {
@@ -454,9 +525,10 @@ function deriveLandmarksFromExtracted(
   const face = pick(['head_base']);
   const eyeL = pick(['eye_sclera_l', 'eye_l', 'eye_iris_l']);
   const eyeR = pick(['eye_sclera_r', 'eye_r', 'eye_iris_r']);
-  const mouth = pick(['mouth_cavity', 'mouth', 'mouth_open', 'mouth_lip_upper']);
+  const mouth = pick(['mouth_cavity', 'mouth', 'mouth_open', 'mouth_lip_upper', 'mouth_lip_lower']);
   const neck = pick(['neck']);
-  const chest = pick(['outfit_inner', 'body_base', 'body']);
+  // Strictly pick chest from outfit_inner (bodice/chest), NEVER from full-length body_base (legs)!
+  const chest = pick(['outfit_inner']);
   const bangs = pick(['front_hair']);
 
   if (!face) {
@@ -479,11 +551,11 @@ function deriveLandmarksFromExtracted(
     ? { x: eyeR.cx / dw, y: eyeR.cy / dh, w: eyeR.w / dw, h: eyeR.h / dh }
     : { x: fCx + fRx * 0.52, y: headCenterY, w: fRx * 0.58, h: fRy * 0.36 };
   const mRect = mouth
-    ? { x: mouth.cx / dw, y: mouth.cy / dh, w: mouth.w / dw, h: mouth.h / dh }
+    ? { x: mouth.cx / dw, y: mouth.cy / dh, w: mouth.w / dw, h: Math.max(0.008, mouth.h / dh) }
     : { x: fCx, y: (face.maxY - face.h * 0.22) / dh, w: fRx * 0.36, h: fRy * 0.18 };
   const bust = chest
     ? { x: chest.cx / dw, y: chest.cy / dh, w: Math.min(0.45, chest.w / dw), h: Math.min(0.32, chest.h / dh) }
-    : { x: fCx, y: Math.min(0.85, headPivotY + fRy * 1.45), w: fRx * 2.1, h: fRy * 1.75 };
+    : { x: fCx, y: Math.min(0.85, headPivotY + fRy * 1.45), w: fRx * 2.15, h: fRy * 1.75 };
 
   return {
     headPivot: { x: fCx, y: headPivotY },
@@ -503,11 +575,6 @@ function deriveLandmarksFromExtracted(
   };
 }
 
-/**
- * Parse a commercial or multi-layer Live2D `.psd` directly in the browser (or Node)
- * into a ready-to-rig PrismRig `AvatarModel` with auto-classified roles, rigid accents,
- * multiply shadows, optional VTS toggle expressions, and measured facial landmarks.
- */
 export async function importPsdToAvatarModel(
   buffer: ArrayBuffer | Uint8Array,
   filename: string,
@@ -528,69 +595,137 @@ export async function importPsdToAvatarModel(
   const sx = sw / dw;
   const sy = sh / dh;
 
-  const extracted: Array<{
-    name: string;
-    rgba: Uint8ClampedArray;
-    bounds: BoundsPx;
-    cls: Classification;
-    zOrder: number;
-  }> = [];
-
+  const rawExtracted: ExtractedItem[] = [];
   let zSeq = 10;
-  let lastNonClipBuf: Uint8ClampedArray | null = null;
-  let lastNonClipMask: Float32Array | null = null;
+  let activeMouthMask: Float32Array | null = null;
+
+  // If the PSD has an explicit main character group (e.g. 全身 / Model / Character), walk ONLY that group
+  // so stray root-level reference screenshots or artist notes outside 全身 never pollute the rig!
+  const charRoot = psd.children.find(
+    (c) => Array.isArray(c.children) && c.children.length > 0 && ROOT_CHARACTER_RE.test((c.name || '').trim())
+  );
+  const topLayers = charRoot ? [charRoot] : psd.children;
 
   const walk = (layers: Layer[], ancestors: string[], depth: number, inheritedHidden: boolean) => {
+    // Track the slice of rawExtracted produced by the immediately preceding non-clipping sibling (leaf OR recursed group!)
+    let prevBaseRange: [number, number] | null = null;
+
+    // Detect if this folder already has named semantic children so unlabeled pasteboard scraps ('图层7', 'Layer 8') are ignored
+    const hasNamedSemanticSiblings = layers.some(
+      (sib) => !sib.clipping && !/^(图层\s*\d+|Layer\s*\d+)$/i.test((sib.name || '').trim())
+    );
+
     for (const layer of layers) {
       const nm = (layer.name || '图层').trim();
-      const isHidden = Boolean(layer.hidden);
-      const effectiveHidden = inheritedHidden || isHidden;
-      const toggleHint = detectToggle(nm, [...ancestors, nm].join('/'), effectiveHidden);
-
-      // Skip hidden layers that are NOT recognized optional outfits/expressions
-      if (isHidden && !toggleHint.toggleParam) {
-        // Exception: top-level wrapper folder like `(H) 全身` or `(H) 躯干` in some artist PSDs where author hid root preview
-        const isWrapper = depth <= 1 && Array.isArray(layer.children) && layer.children.length > 0 && CONTAINER_RE.test(nm);
-        if (!isWrapper) continue;
-      }
-
-      // If this is a clipping overlay directly on the previous sibling, composite it cleanly into lastNonClipBuf!
-      if (layer.clipping && lastNonClipBuf && lastNonClipMask) {
-        const clipRgba = Array.isArray(layer.children)
-          ? renderSubtree(layer.children, dw, dh, sx, sy, true, layer.opacity ?? 1, layer.blendMode === 'multiply')
-          : renderSubtree([layer], dw, dh, sx, sy, true, 1, layer.blendMode === 'multiply');
-        blendRgbaBuffers(lastNonClipBuf, clipRgba, 1, lastNonClipMask, layer.blendMode === 'multiply');
+      if (DRAFT_OR_REF_RE.test(nm)) continue;
+      if (hasNamedSemanticSiblings && /^(图层\s*\d+|Layer\s*\d+)$/i.test(nm)) continue;
+      // Skip legacy unused backup layers inside hair/torso (e.g. hidden 图层9/10/11/12 or 左大臂2/3)
+      if (layer.hidden && /^(图层\s*\d+|左大臂\d*|右大臂\d*|右手\d+|正向本体|.*正向本体)$/i.test(nm)) {
         continue;
       }
 
+      const fullPath = [...ancestors, nm].join('/');
+      const isHidden = Boolean(layer.hidden);
+      const effectiveHidden = inheritedHidden || isHidden;
+      const toggleHint = detectToggle(nm, fullPath, effectiveHidden);
+      const isStructGroup = isStructuralContainerGroup(layer);
+
+      // Mouth / Eye helper mask layers (e.g. 嘴 -> 蒙版, 眼皮 -> 双眼皮蒙版): capture mouth mask, NEVER render pink blob!
+      if (!layer.clipping && /^(蒙版|遮罩|双眼皮蒙版|mask)$/i.test(nm)) {
+        if (/嘴|口|mouth/i.test(fullPath)) {
+          const maskRgba = Array.isArray(layer.children)
+            ? renderSubtree(layer.children, dw, dh, sx, sy, true)
+            : renderSubtree([layer], dw, dh, sx, sy, true);
+          activeMouthMask = alphaMaskOf(maskRgba);
+        }
+        continue;
+      }
+
+      // Clipping overlay (either a leaf OR a clipping group like 魔女-联觉-蒙版 [CLIP] clipped onto 躯干!):
+      if (layer.clipping) {
+        if (prevBaseRange && prevBaseRange[1] > prevBaseRange[0]) {
+          const clipRgba = Array.isArray(layer.children)
+            ? renderSubtree(layer.children, dw, dh, sx, sy, false, layer.opacity ?? 1, layer.blendMode === 'multiply')
+            : renderSubtree([layer], dw, dh, sx, sy, true, layer.opacity ?? 1, layer.blendMode === 'multiply');
+          for (let idx = prevBaseRange[0]; idx < prevBaseRange[1]; idx++) {
+            const target = rawExtracted[idx];
+            const mask = alphaMaskOf(target.rgba);
+            blendRgbaBuffers(target.rgba, clipRgba, 1, mask, layer.blendMode === 'multiply');
+          }
+        }
+        continue;
+      }
+
+      // Skip hidden layers that are neither optional toggles nor major structural costume/hair containers
+      if (isHidden && !toggleHint.toggleParam && !isStructGroup) {
+        continue;
+      }
+
+      const startIdx = rawExtracted.length;
       if (shouldRecurseGroup(layer, depth)) {
-        walk(layer.children!, [...ancestors, nm], depth + 1, effectiveHidden && !CONTAINER_RE.test(nm));
+        const passHidden = Boolean(toggleHint.toggleParam) ? true : false;
+        walk(layer.children!, [...ancestors, nm], depth + 1, passHidden);
+        prevBaseRange = [startIdx, rawExtracted.length];
         continue;
       }
 
       const rgba = Array.isArray(layer.children)
         ? renderSubtree(layer.children, dw, dh, sx, sy, false, layer.opacity ?? 1, layer.blendMode === 'multiply')
         : renderSubtree([layer], dw, dh, sx, sy, true, 1, layer.blendMode === 'multiply');
+
+      const cls = classifyLayer(nm, ancestors, Boolean(toggleHint.toggleParam) || effectiveHidden, layer.blendMode === 'multiply');
+
+      // Clip mouth_cavity strictly inside the artist's mouth 蒙版 if present!
+      if (cls.role === 'mouth_cavity' && activeMouthMask) {
+        for (let p = 0; p < dw * dh; p++) {
+          rgba[p * 4 + 3] = Math.round(rgba[p * 4 + 3] * activeMouthMask[p]);
+        }
+      }
+
       const bounds = measureAlphaBounds(rgba, dw, dh);
       if (bounds.pixels < 4) continue;
 
-      const cls = classifyLayer(nm, ancestors, effectiveHidden, layer.blendMode === 'multiply');
-      extracted.push({ name: nm, rgba, bounds, cls, zOrder: zSeq });
+      rawExtracted.push({ name: nm, rgba, bounds, cls, zOrder: zSeq });
       zSeq += 2;
-      lastNonClipBuf = rgba;
-      const mask = new Float32Array(dw * dh);
-      for (let p = 0; p < dw * dh; p++) mask[p] = rgba[p * 4 + 3] / 255;
-      lastNonClipMask = mask;
+      prevBaseRange = [startIdx, rawExtracted.length];
     }
   };
 
-  walk(psd.children, [], 0, false);
+  walk(topLayers, [], 0, false);
 
-  if (extracted.length === 0) {
+  if (rawExtracted.length === 0) {
     throw new Error('PSD 中未检测到可见的非空图层。');
   }
 
-  // Collect expression-mouth toggle IDs so normal mouth parts auto-hide when Cry/Smug mouth activates
+  const extracted = coalesceFragmentedParts(rawExtracted, dw, dh);
+
+  // Enforce anatomical depth order for rear skull / back hair caps:
+  // In some artist PSDs, 头顶 (hair_crown) and 后脑侧面 (back_hair) sit above 脸 in the folder list
+  // expecting Cubism DrawOrder < Face; place them cleanly behind head_base so they never cover the eyes!
+  const faceEntry = extracted.find((it) => it.cls.role === 'head_base');
+  if (faceEntry) {
+    for (const it of extracted) {
+      if ((it.cls.role === 'hair_crown' || it.cls.role === 'back_hair') && it.zOrder > faceEntry.zOrder) {
+        it.zOrder = Math.max(11, faceEntry.zOrder - (it.cls.role === 'back_hair' ? 3 : 1));
+      }
+    }
+    extracted.sort((a, b) => a.zOrder - b.zOrder);
+  }
+
+  // Clip front_hair cast shadow cleanly to head_base mask so it never darkens background/hair!
+  const headBaseItem = extracted.find((it) => it.cls.role === 'head_base');
+  if (headBaseItem) {
+    const faceMask = alphaMaskOf(headBaseItem.rgba);
+    for (const it of extracted) {
+      if (it.cls.blendMode === 'multiply' && /前发阴影|刘海阴影|hair.?cast/i.test(it.name)) {
+        for (let p = 0; p < dw * dh; p++) {
+          it.rgba[p * 4 + 3] = Math.round(it.rgba[p * 4 + 3] * faceMask[p] * 0.75);
+        }
+        it.bounds = measureAlphaBounds(it.rgba, dw, dh);
+      }
+    }
+  }
+
   const exprMouthToggles = Array.from(
     new Set(
       extracted
@@ -606,6 +741,7 @@ export async function importPsdToAvatarModel(
 
   for (let i = 0; i < extracted.length; i++) {
     const it = extracted[i];
+    if (it.bounds.pixels < 4) continue;
     const meta = PART_ROLE_META[it.cls.role];
     const isNormalMouth = [
       'mouth',
@@ -624,11 +760,14 @@ export async function importPsdToAvatarModel(
     }
 
     const baseSlug = it.name.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '_').replace(/^_+|_+$/g, '') || `layer_${i}`;
-    let id = `psd_${it.cls.role}_${baseSlug}`;
+    let id =
+      it.cls.blendMode === 'multiply' && /前发阴影|刘海阴影/i.test(it.name)
+        ? 'part_front_hair_cast_shadow'
+        : `psd_${it.cls.role}_${baseSlug}`;
     if (it.cls.isExprMouth && !id.endsWith('_expr_mouth')) id += '_expr_mouth';
     let suffix = 2;
     while (usedIds.has(id)) {
-      id = `psd_${it.cls.role}_${baseSlug}_${suffix++}`;
+      id = `${id}_${suffix++}`;
     }
     usedIds.add(id);
 
