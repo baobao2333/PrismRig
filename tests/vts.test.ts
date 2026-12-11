@@ -1294,6 +1294,35 @@ test('SOP 03-07: FaceOutlineXY pitch, 3-layer eyeball warps, independent brows, 
     `Look-Down must not stretch bangs vertically: rest=${bangsRestSpan}, down=${bangsDownSpan}`
   );
 
+  // Verify Yanase Roto (@yanase_21) 3D Spherical Facial Latitude (`∨` on Look-Down, `∧` on Look-Up) & Signed Diagonal Orbital Tilt (`/` vs `\`):
+  const eyeLWarp = rig.warps.find((w) => w.id === 'WarpEyeL')!;
+  const eyeRWarp = rig.warps.find((w) => w.id === 'WarpEyeR')!;
+  const sampleWarpPtY = (w: typeof eyeLWarp, axVal: number, ayVal: number, uFrac: number, vFrac = 0.30) => {
+    const xi = w.axes[0].keys.indexOf(axVal);
+    const yi = w.axes[1].keys.indexOf(ayVal);
+    const fi = yi * w.axes[0].keys.length + xi;
+    const c = Math.round(uFrac * w.columns);
+    const r = Math.round(vFrac * w.rows);
+    return w.frames[fi][(r * (w.columns + 1) + c) * 2 + 1];
+  };
+  // 1) Pure Look-Down (X=0, Y=-30) `∨` chevron: viewer-left eye's inner corner (larger X) dips lower (larger Y) than outer corner (smaller X)
+  const ldOuterY = sampleWarpPtY(eyeLWarp, 0, -30, 0.25);
+  const ldInnerY = sampleWarpPtY(eyeLWarp, 0, -30, 0.62);
+  assert.ok(ldInnerY > ldOuterY + 0.002, `Pure Look-Down must form spherical ∨ chevron (inner=${ldInnerY} > outer=${ldOuterY})`);
+  // 2) Pure Look-Up (X=0, Y=+30) `∧` arch: viewer-left eye's inner corner lifts higher (smaller Y) than outer corner
+  const luOuterY = sampleWarpPtY(eyeLWarp, 0, 30, 0.25);
+  const luInnerY = sampleWarpPtY(eyeLWarp, 0, 30, 0.62);
+  assert.ok(luInnerY < luOuterY - 0.002, `Pure Look-Up must form spherical ∧ arch (inner=${luInnerY} < outer=${luOuterY})`);
+  // 3) Signed 3D Diagonal Orbital Tilt:
+  //    - LD (X=-30, Y=-30): receding viewer-left eye sits HIGHER (smaller Y) than forward viewer-right eye (`\` tilt)
+  //    - LU (X=-30, Y=+30): receding viewer-left eye sits LOWER (larger Y) than forward viewer-right eye (`/` arch)
+  const eyeLCenterLD = sampleWarpPtY(eyeLWarp, -30, -30, 0.38);
+  const eyeRCenterLD = sampleWarpPtY(eyeRWarp, -30, -30, 0.62);
+  assert.ok(eyeLCenterLD < eyeRCenterLD - 0.004, `Diagonal LD (-30,-30) must tilt \\ (leftEyeY=${eyeLCenterLD} < rightEyeY=${eyeRCenterLD})`);
+  const eyeLCenterLU = sampleWarpPtY(eyeLWarp, -30, 30, 0.38);
+  const eyeRCenterLU = sampleWarpPtY(eyeRWarp, -30, 30, 0.62);
+  assert.ok(eyeLCenterLU > eyeRCenterLU + 0.004, `Diagonal LU (-30,+30) must arch / (leftEyeY=${eyeLCenterLU} > rightEyeY=${eyeRCenterLU})`);
+
   // Verify 3D occipital 后脑勺 (`WarpHairCrown`) is automatically synthesized when missing & counter-rotates opposite to face!
   assert.ok(
     report.stats.layerCount > layers.length,

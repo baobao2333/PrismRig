@@ -195,19 +195,22 @@ function buildHeadWarpCage(
       const pitchTaperX = colNorm * ey * rowPitchWidth[row] * Rx;
       let shiftY = 0;
       if (ey >= 0) {
-        // Constant-volume 3D sphere Look-Up: entire skull lifts UP together (-0.09..-0.12*faceWY), flattening only pointed center chin (ZERO squash!)
-        const rowLift = row === 0 ? 0.124 : row === 1 ? 0.142 : col === 1 ? 0.168 : 0.136;
-        shiftY = -ey * rowLift * faceWY * liftGain;
+        // Constant-volume 3D sphere Look-Up + Yanase `∧` spherical center arch (col===1 lifts slightly higher than outer temples, ZERO squash!)
+        const baseLift = row === 0 ? 0.124 : row === 1 ? (col === 1 ? 0.156 : 0.130) : col === 1 ? 0.168 : 0.136;
+        shiftY = -ey * baseLift * faceWY * liftGain;
       } else {
-        // Constant-volume 3D sphere Look-Down: entire skull lowers DOWN together (+0.16*faceWY, ZERO vertical stretch & ZERO squash!)
+        // Constant-volume 3D sphere Look-Down + Yanase `∨` spherical center chevron (col===1 dips slightly lower than outer temples, ZERO stretch!)
         const down = -ey;
-        const rowDrop = row === 0 ? 0.222 : row === 1 ? 0.232 : 0.208;
-        shiftY = down * rowDrop * faceWY * dropGain;
+        const baseDrop = row === 0 ? 0.222 : row === 1 ? (col === 1 ? 0.252 : 0.214) : col === 1 ? 0.216 : 0.204;
+        shiftY = down * baseDrop * faceWY * dropGain;
       }
 
-      if (row === 2 && col !== 1) {
-        const isTurnedToward = (ex >= 0 && col === 2) || (ex < 0 && col === 0);
-        shiftY += (isTurnedToward ? -0.016 : 0.012) * Math.abs(ex) * faceWY;
+      // Yanase Signed 3D Diagonal Latitude Tilt (`/` on LU & RD, `\` on LD & RU):
+      // Near forward-rotated cheek (`nearSign = +1`) pitches MORE than receding far cheek (`nearSign = -1`)!
+      if (col !== 1) {
+        const nearSign = -colNorm * ex; // +ex when col===0 (viewer-left near on right turn), -ex when col===2
+        const rowWeight = row === 0 ? 0.45 : row === 1 ? 1.0 : 0.75;
+        shiftY += -ey * nearSign * 0.032 * faceWY * rowWeight;
       }
 
       dx[idx] = colShiftX * yawW + pitchTaperX;

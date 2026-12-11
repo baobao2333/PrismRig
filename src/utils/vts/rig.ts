@@ -973,8 +973,13 @@ function buildWarps(
   // - 4 Diagonals: refines long jawline-to-neck transition (LU/RU expose extra neck below jaw; LD/RD tuck chin lower over neck).
   indices.depthHead = warps.length;
   const fScaleU = faceW / rx;
-  const evalFacePitchDy = (hNorm: number, uAbsNorm: number, tX: number, tY: number, longJawW: number): number => {
+  const evalFacePitchDy = (hNorm: number, uAbsNorm: number, uSignedNorm: number, tX: number, tY: number, longJawW: number): number => {
     const aX = Math.abs(tX);
+    // Yanase 3D Spherical Cheek/Jaw Depth Differential (`-tY * nearCheek`):
+    // When turned left (`tX < 0`), viewer-right cheek (`uSignedNorm < 0`) is rotated forward (+Z) and viewer-left cheek (`uSignedNorm > 0`) recedes (-Z):
+    // -> Look-Down (`tY < 0`): forward near cheek drops slightly lower, receding far temple stays higher (`\` latitude tilt).
+    // -> Look-Up (`tY > 0`): forward near cheek lifts slightly higher, receding far cheek stays lower (`/` latitude arch).
+    const diagCheekTilt = -tY * (-uSignedNorm * aX) * 0.015 * faceWY * (0.35 + 0.65 * hNorm);
     if (tY >= 0) {
       // Look-Up (SOP 03.3 Constant-Volume 3D Sphere Law):
       // Entire cranium sphere lifts UPWARD together (-8.8% at skull top, -9.8% at jaw sides -> 99% cheek height, ZERO pancake squash!),
@@ -985,18 +990,18 @@ function buildWarps(
       const chinFlatten = 0.022 * faceWY * tY * chinLiftGain * ramp(hNorm, 0.68, 1.0) * (0.12 + 0.88 * centerTip);
       const diagUp = aX * tY;
       const farJawLift = 0.010 * faceWY * diagUp * (0.30 + 0.70 * longJawW) * ramp(hNorm, 0.65, 1.0);
-      return -(sphereLift + chinFlatten + farJawLift);
+      return -(sphereLift + chinFlatten + farJawLift) + diagCheekTilt;
     }
     // Look-Down (SOP 03.3 Constant-Volume 3D Sphere Law):
     // Entire cranium sphere translates DOWNWARD over collar (+17.0% at skull top, +15.8% at chin -> 99.0% round skull height,
-    // ZERO vertical stretching & ZERO squashing!), while facial features (`eyes +21.3%`, `mouth +18.8%`) roll further down inside!
+    // ZERO vertical stretching & ZERO squashing!), while facial features (`eyes +21.4%`, `mouth +18.8%`) roll further down inside!
     const down = -tY;
     const crownRollDown = 0.170 * faceWY * down * chinDropGain;
     const midSphere = 0.005 * faceWY * down * chinDropGain * Math.sin(Math.PI * hNorm);
     const lowerJawTuck = -0.012 * faceWY * down * chinDropGain * ramp(hNorm, 0.65, 1.0);
     const diagDown = aX * down;
     const diagChinTuck = 0.008 * faceWY * diagDown * ramp(hNorm, 0.65, 1.0);
-    return crownRollDown + midSphere + lowerJawTuck + diagChinTuck;
+    return crownRollDown + midSphere + lowerJawTuck + diagChinTuck + diagCheekTilt;
   };
 
   if (headContour.length >= 16) {
@@ -1052,7 +1057,8 @@ function buildWarps(
             : u * (1 - 0.006 * -tY * ramp(hNorm, 0.70, 1.0));
         const uTo = pitchTaperU + turnDir * aX * shiftFrac * fScaleU;
 
-        const dyPitch = evalFacePitchDy(hNorm, uAbsNorm, tX, tY, longJawSideW);
+        const uSignedNorm = Math.max(-1.2, Math.min(1.2, (u / Math.max(0.3, fScaleU * 0.5)) * turnDir));
+        const dyPitch = evalFacePitchDy(hNorm, uAbsNorm, uSignedNorm, tX, tY, longJawSideW);
         const vTo = v + dyPitch / ry;
 
         fromPts.push([u, v]);
@@ -1068,7 +1074,7 @@ function buildWarps(
           faceTurnGain *
           diagDampX;
         const centerShiftU = turnDir * aX * midFrac * fScaleU;
-        const dyPitch = evalFacePitchDy(hNorm, 0, tX, tY, 0.5);
+        const dyPitch = evalFacePitchDy(hNorm, 0, 0, tX, tY, 0.5);
         fromPts.push([0, v]);
         toPts.push([centerShiftU, v + dyPitch / ry]);
       }
@@ -1117,13 +1123,14 @@ function buildWarps(
           headCenter.x +
           dx * (1 - 0.03 * aX * top) +
           (0.10 + 0.115 * interior) * faceW * tX * faceTurnGain * top;
-        const ny = headCenter.y + dy + evalFacePitchDy(hNorm, uAbsNorm, tX, tY, 0.5) * top;
+        const uSignedNorm = Math.max(-1.2, Math.min(1.2, (dx / Math.max(1e-4, faceW * 0.5)) * (tX >= 0 ? 1 : -1)));
+        const ny = headCenter.y + dy + evalFacePitchDy(hNorm, uAbsNorm, uSignedNorm, tX, tY, 0.5) * top;
         return [nx, ny];
       })
     );
   }
 
-  // 6. Inner Facial Plane (general facial fallback, coupled to FaceOutlineXY 3D turn & pitch):
+  // 6. Inner Facial Plane (Yanase Unified Spherical Facial-Mask Warp: `∨` chevron on Look-Down, `∧` arch on Look-Up, `/` vs `\` 3D diagonal tilt!):
   indices.depthFace = warps.length;
   warps.push(
     makeWarp('WarpDepthFace', indices.headRoll, 26, 30, yawPitchAxes, (x, y, ax, ay) => {
@@ -1133,9 +1140,12 @@ function buildWarps(
       const top = 1 - ramp(y, headPivot.y + 0.20 * ry, headPivot.y + 1.20 * ry);
       const dx = x - headCenter.x;
       const dy = y - headCenter.y;
+      const uNorm = Math.max(-1.15, Math.min(1.15, dx / Math.max(1e-4, faceW * 0.5)));
       const scaleX = 1 - 0.14 * aX * top;
       const nx = headCenter.x + dx * scaleX + 0.19 * faceW * tX * faceTurnGain * top;
-      const ny = headCenter.y + dy + asymPitchDy(tY, 0.108 * chinLiftGain, 0.195 * chinDropGain) * top;
+      const sphereChevron = -tY * (1 - 0.65 * Math.min(1.2, uNorm * uNorm)) * 0.018 * faceWY;
+      const diagLatTilt = -tY * (-uNorm * tX) * 0.022 * faceWY;
+      const ny = headCenter.y + dy + (asymPitchDy(tY, 0.104 * chinLiftGain, 0.196 * chinDropGain) + sphereChevron + diagLatTilt) * top;
       return [nx, ny];
     })
   );
@@ -1181,18 +1191,37 @@ function buildWarps(
           ? 1
           : tY >= 0 ? 1 + 0.04 * tY : 1 - 0.12 * -tY;
 
-    const farYawDipY = kind !== 'mouth' && isTurnedToward ? 0.010 * faceWY * aX * Math.abs(tY) : 0;
+    // Yanase Roto (@yanase_21) 3D Spherical Facial Latitude & Signed Diagonal Orbital Kinematics:
+    // 1) Signed 3D orbital depth differential (`nearVsFar = -sideSign * tX`, +1 on forward-rotated near eye, -1 on receding far eye):
+    //    - LD (`tX=-1, tY=-1`): far viewer-left eye stays HIGHER (-Δy), near viewer-right eye drops LOWER (+Δy) -> `\` latitude tilt!
+    //    - LU (`tX=-1, tY=+1`): far viewer-left eye sits LOWER (+Δy), near viewer-right eye lifts HIGHER (-Δy) -> `/` latitude arch!
+    //    - Zero on pure yaw (`tY === 0`) and pure pitch (`tX === 0`)!
+    const nearVsFar = -sideSign * tX;
+    const diagOrbitalDy = kind === 'mouth' ? 0 : -tY * nearVsFar * 0.023 * faceWY * featureParallaxGain;
+
+    // 2) Pure-affine 3D spherical latitude slope `shearY` (`∂y'/∂x`, strictly 0 when `tY === 0` so sY === 1.000 on pure yaw!):
+    //    - Pure Look-Down (`tX=0, tY=-1`): `∨` chevron across face — inner eye corners near nose bridge dip lower than outer eye corners!
+    //    - Pure Look-Up (`tX=0, tY=+1`): `∧` arch across face — inner eye corners near nose bridge lift higher than outer eye corners!
+    //    - Diagonals (`tX=±1, tY=±1`): eyes, brows, and mouth all tilt coherently along the turned 3D spherical latitude ring!
+    const chevronGain =
+      kind === 'mouth'
+        ? 0
+        : (tY >= 0 ? 0.068 * chinLiftGain : 0.082 * chinDropGain) * (1 - 0.35 * aX);
+    const diagTiltGain =
+      (kind === 'mouth' ? 0.058 : 0.064) * (tY >= 0 ? chinLiftGain : chinDropGain);
+    const shearY = (-tY) * (-sideSign * chevronGain - tX * diagTiltGain) * aspect * featureParallaxGain;
+
     // Coupled to constant-volume FaceOutlineXY sphere (`head_base`: Look-Up -8.8%..-12.0%, Look-Down +17.0%..+15.8%):
     // - Look-Down: eyes +21.4%, brows +20.5%, mouth +18.8% — rolls features down inside constant-height skull!
-    // - Look-Up: mouth -12.8%, eyes -9.5%, brows -9.6% — eyeDown/eyeUp > 2.0x commercial ratio with pure affine WarpEye!
+    // - Look-Up: mouth -12.8%, eyes -8.8%, brows -9.2% — eyeDown/eyeUp > 2.0x commercial ratio with pure affine WarpEye!
     const pitchDy =
       kind === 'mouth'
         ? asymPitchDy(tY, 0.128 * chinLiftGain, 0.188 * chinDropGain)
         : kind === 'brow'
-          ? asymPitchDy(tY, 0.096 * chinLiftGain, 0.205 * chinDropGain)
-          : asymPitchDy(tY, 0.095 * chinLiftGain, 0.214 * chinDropGain);
+          ? asymPitchDy(tY, 0.092 * chinLiftGain, 0.205 * chinDropGain)
+          : asymPitchDy(tY, 0.088 * chinLiftGain, 0.214 * chinDropGain);
 
-    return { shiftX, scaleX, scaleY, pitchDy: pitchDy + farYawDipY };
+    return { shiftX, scaleX, scaleY, shearY, pitchDy: pitchDy + diagOrbitalDy };
   };
 
   const makeEyeMasterWarp = (id: string, anchorX: number, anchorY: number, sideSign: -1 | 1, eyePhysParam?: Parameter) => {
@@ -1200,54 +1229,68 @@ function buildWarps(
     return makeWarp(id, indices.headRoll, 8, 8, axes, (x, y, ax, ay, eyeJiggle = 0) => {
       const tX = normYaw(ax);
       const tY = normPitch(ay);
-      const { shiftX, scaleX, scaleY, pitchDy } = evalFeatureSocket(anchorX, anchorY, sideSign, tX, tY, 'eye');
+      const { shiftX, scaleX, scaleY, shearY, pitchDy } = evalFeatureSocket(anchorX, anchorY, sideSign, tX, tY, 'eye');
       const jiggleX = eyePhysParam ? eyeJiggle * 0.016 * faceW : 0;
       const jiggleY = eyePhysParam ? Math.abs(eyeJiggle) * 0.011 * ry : 0;
       return [
         anchorX + shiftX + jiggleX + (x - anchorX) * scaleX,
-        anchorY + pitchDy + jiggleY + (y - anchorY) * scaleY,
+        anchorY + pitchDy + jiggleY + (y - anchorY) * scaleY + (x - anchorX) * shearY,
       ];
     });
   };
 
-  // SOP 04: 3 sibling child XY Warps inside each eye's master Warp (内层 sclera cup, 中层 iris/pupil, 外层 specular dome)
-  const makeEyeLayerSubWarp = (id: string, parentIdx: number, depthParallaxX: number, depthParallaxY: number) =>
+  // SOP 04 + Yanase Iris Counter-Leveling (`Video 2 @ 00:15`):
+  // 3 sibling child XY Warps inside each eye's master Warp (内层 sclera cup, 中层 iris/pupil, 外层 specular dome);
+  // `counterLevel` keeps the circular iris upright/round inside the `∨` / `∧` spherical-tilted eyelids!
+  const makeEyeLayerSubWarp = (
+    id: string,
+    parentIdx: number,
+    anchorX: number,
+    sideSign: -1 | 1,
+    depthParallaxX: number,
+    depthParallaxY: number,
+    counterLevel = 0
+  ) =>
     makeWarp(id, parentIdx, 4, 4, yawPitchAxes, (x, y, ax, ay) => {
       const tX = normYaw(ax);
       const tY = normPitch(ay);
+      const { shearY } = counterLevel > 0 ? evalFeatureSocket(anchorX, 0.3, sideSign, tX, tY, 'eye') : { shearY: 0 };
       return [
         x + depthParallaxX * faceW * tX * featureParallaxGain,
-        y - depthParallaxY * faceWY * tY * featureParallaxGain,
+        y - depthParallaxY * faceWY * tY * featureParallaxGain - counterLevel * shearY * (x - anchorX),
       ];
     });
 
   indices.eyeL = warps.length;
   warps.push(makeEyeMasterWarp('WarpEyeL', lm.leftEye.x, lm.leftEye.y, -1, params.eyePhysics));
   indices.eyeLInner = warps.length;
-  warps.push(makeEyeLayerSubWarp('WarpEyeLInner', indices.eyeL, -0.006, -0.004));
+  warps.push(makeEyeLayerSubWarp('WarpEyeLInner', indices.eyeL, lm.leftEye.x, -1, -0.006, -0.004, 0));
   indices.eyeLMid = warps.length;
-  warps.push(makeEyeLayerSubWarp('WarpEyeLMid', indices.eyeL, 0.009, 0.006));
+  warps.push(makeEyeLayerSubWarp('WarpEyeLMid', indices.eyeL, lm.leftEye.x, -1, 0.009, 0.006, 0.48));
   indices.eyeLOuter = warps.length;
-  warps.push(makeEyeLayerSubWarp('WarpEyeLOuter', indices.eyeL, 0.020, 0.013));
+  warps.push(makeEyeLayerSubWarp('WarpEyeLOuter', indices.eyeL, lm.leftEye.x, -1, 0.020, 0.013, 0.48));
 
   indices.eyeR = warps.length;
   warps.push(makeEyeMasterWarp('WarpEyeR', lm.rightEye.x, lm.rightEye.y, 1, params.eyePhysics));
   indices.eyeRInner = warps.length;
-  warps.push(makeEyeLayerSubWarp('WarpEyeRInner', indices.eyeR, -0.006, -0.004));
+  warps.push(makeEyeLayerSubWarp('WarpEyeRInner', indices.eyeR, lm.rightEye.x, 1, -0.006, -0.004, 0));
   indices.eyeRMid = warps.length;
-  warps.push(makeEyeLayerSubWarp('WarpEyeRMid', indices.eyeR, 0.009, 0.006));
+  warps.push(makeEyeLayerSubWarp('WarpEyeRMid', indices.eyeR, lm.rightEye.x, 1, 0.009, 0.006, 0.48));
   indices.eyeROuter = warps.length;
-  warps.push(makeEyeLayerSubWarp('WarpEyeROuter', indices.eyeR, 0.020, 0.013));
+  warps.push(makeEyeLayerSubWarp('WarpEyeROuter', indices.eyeR, lm.rightEye.x, 1, 0.020, 0.013, 0.48));
 
-  // SOP 04: Independent Left & Right Eyebrow XY Warps (track orbital brow ridge without eyeball jiggle or vertical eye squash!)
+  // SOP 04: Independent Left & Right Eyebrow XY Warps (wrap along spherical `∨`/`∧` brow ridge & diagonal latitude!)
   if (layers.some((l) => l.part.role === 'eyebrows')) {
     indices.browL = warps.length;
     warps.push(
       makeWarp('WarpBrowL', indices.headRoll, 6, 6, yawPitchAxes, (x, y, ax, ay) => {
         const tX = normYaw(ax);
         const tY = normPitch(ay);
-        const { shiftX, scaleX, pitchDy } = evalFeatureSocket(lm.leftBrow.x, lm.leftBrow.y, -1, tX, tY, 'brow');
-        return [lm.leftBrow.x + shiftX + (x - lm.leftBrow.x) * scaleX, lm.leftBrow.y + pitchDy + (y - lm.leftBrow.y)];
+        const { shiftX, scaleX, shearY, pitchDy } = evalFeatureSocket(lm.leftBrow.x, lm.leftBrow.y, -1, tX, tY, 'brow');
+        return [
+          lm.leftBrow.x + shiftX + (x - lm.leftBrow.x) * scaleX,
+          lm.leftBrow.y + pitchDy + (y - lm.leftBrow.y) + (x - lm.leftBrow.x) * shearY,
+        ];
       })
     );
     indices.browR = warps.length;
@@ -1255,8 +1298,11 @@ function buildWarps(
       makeWarp('WarpBrowR', indices.headRoll, 6, 6, yawPitchAxes, (x, y, ax, ay) => {
         const tX = normYaw(ax);
         const tY = normPitch(ay);
-        const { shiftX, scaleX, pitchDy } = evalFeatureSocket(lm.rightBrow.x, lm.rightBrow.y, 1, tX, tY, 'brow');
-        return [lm.rightBrow.x + shiftX + (x - lm.rightBrow.x) * scaleX, lm.rightBrow.y + pitchDy + (y - lm.rightBrow.y)];
+        const { shiftX, scaleX, shearY, pitchDy } = evalFeatureSocket(lm.rightBrow.x, lm.rightBrow.y, 1, tX, tY, 'brow');
+        return [
+          lm.rightBrow.x + shiftX + (x - lm.rightBrow.x) * scaleX,
+          lm.rightBrow.y + pitchDy + (y - lm.rightBrow.y) + (x - lm.rightBrow.x) * shearY,
+        ];
       })
     );
   }
@@ -1266,8 +1312,11 @@ function buildWarps(
     makeWarp('WarpMouth', indices.headRoll, 8, 8, yawPitchAxes, (x, y, ax, ay) => {
       const tX = normYaw(ax);
       const tY = normPitch(ay);
-      const { shiftX, scaleX, scaleY, pitchDy } = evalFeatureSocket(lm.mouth.x, lm.mouth.y, 0, tX, tY, 'mouth');
-      return [lm.mouth.x + shiftX + (x - lm.mouth.x) * scaleX, lm.mouth.y + pitchDy + (y - lm.mouth.y) * scaleY];
+      const { shiftX, scaleX, scaleY, shearY, pitchDy } = evalFeatureSocket(lm.mouth.x, lm.mouth.y, 0, tX, tY, 'mouth');
+      return [
+        lm.mouth.x + shiftX + (x - lm.mouth.x) * scaleX,
+        lm.mouth.y + pitchDy + (y - lm.mouth.y) * scaleY + (x - lm.mouth.x) * shearY,
+      ];
     })
   );
 
@@ -1353,9 +1402,13 @@ function buildWarps(
       const zForehead = (0.06 + 0.40 * domeMeridian) * faceW * faceTurnGain;
       const xEllip = projectEllipsoidX(dx, rX, 0.01 * faceW * faceTurnGain, zForehead, 0.85, yawRad);
       const nx = headCenter.x + dx * (1 - top) + xEllip * top;
-      const uSigned = Math.max(-1, Math.min(1, dx / rX)) * (tX >= 0 ? 1 : -1);
-      const farDipY = 0.008 * faceWY * aX * Math.max(0, uSigned) * domeMeridian * top;
-      const ny = y + (crownRootPitchDy(y, tY, 0.102, 0.184) + farDipY) * top;
+      const uNorm = Math.max(-1.1, Math.min(1.1, dx / rX));
+      // Yanase 3D Spherical Bangs Latitude Wrap (`∨` center curve on Look-Down, `∧` arch on Look-Up, `/` vs `\` diagonal brow alignment, |dH%| <= 3%):
+      const lowerFade = 1 - ramp(y, headPivot.y - 0.15 * ry, headPivot.y + 1.2 * ry);
+      const bangsLatBell = domeMeridian * lowerFade;
+      const bangsChevronDy = -tY * (0.5 - Math.min(1.0, uNorm * uNorm)) * 0.016 * faceWY * bangsLatBell;
+      const bangsDiagTiltDy = -tY * (-uNorm * tX) * 0.018 * faceWY * bangsLatBell;
+      const ny = y + (crownRootPitchDy(y, tY, 0.102, 0.184) + bangsChevronDy + bangsDiagTiltDy) * top;
       return [nx, ny];
     })
   );
