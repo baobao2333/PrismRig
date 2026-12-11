@@ -10,6 +10,7 @@ import type { CubismPartSource } from '../src/utils/cubismBuilder.js';
 import { normalizeLandmarks } from '../src/utils/rigArchive.js';
 import { drawAtlasPage, packAtlas, visibleLayers } from '../src/utils/vts/atlas.js';
 import { writeMoc3 } from '../src/utils/vts/moc3.js';
+import { buildCubismCmo3Project } from '../src/utils/vts/cmo3.js';
 import { buildVtsPackage } from '../src/utils/vts/package.js';
 import { defringePartRgba, repairDecomposedParts } from '../src/utils/vts/repair.js';
 import { buildRuntimeRig } from '../src/utils/vts/rig.js';
@@ -1350,4 +1351,168 @@ test('SOP 03-07: FaceOutlineXY pitch, 3-layer eyeball warps, independent brows, 
     sideLMesh.drawOrder[centerOrderIdx] > 100 + headBaseIdx,
     'Expected side_hair_l at AngleX=0 to stay in front of head_base'
   );
+});
+
+test('buildCubismCmo3Project generates a valid CAFF .cmo3 archive with resolved XML references, clipping, multiply blend, and Chinese labels', async (t) => {
+  const width = 160;
+  const height = 200;
+  const lm = normalizeLandmarks({
+    headCenter: { x: 0.5, y: 0.32 },
+    headPivot: { x: 0.5, y: 0.45 },
+    faceRadius: { rx: 0.14, ry: 0.13 },
+    leftEye: { x: 0.43, y: 0.32, w: 0.07, h: 0.05 },
+    rightEye: { x: 0.57, y: 0.32, w: 0.07, h: 0.05 },
+    mouth: { x: 0.5, y: 0.39, w: 0.05, h: 0.025 },
+  });
+  const fillBox = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * width + x) * 4;
+        rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+      }
+    }
+    return rgba;
+  };
+
+  const parts: CubismPartSource[] = [
+    { id: 'body', name: '躯干', role: 'body_base', zIndex: 10, rgba: fillBox(56, 92, 104, 180, 240, 224, 218), followHead: 0 },
+    { id: 'face', name: '脸底', role: 'head_base', zIndex: 30, rgba: fillBox(58, 42, 102, 94, 253, 235, 226), followHead: 1 },
+    { id: 'face_shadow', name: '刘海投影', role: 'front_hair_shadow', zIndex: 35, rgba: fillBox(62, 46, 98, 56, 180, 150, 165), blendMode: 'multiply', followHead: 1 },
+    { id: 'sclera_l', name: '左眼白', role: 'eye_sclera_l', zIndex: 42, rgba: fillBox(64, 60, 74, 68, 255, 255, 255), followHead: 1 },
+    { id: 'iris_l', name: '左虹膜', role: 'eye_iris_l', zIndex: 44, rgba: fillBox(66, 61, 72, 67, 195, 55, 85), followHead: 1 },
+    { id: 'bangs', name: '前发刘海', role: 'front_hair', zIndex: 60, rgba: fillBox(54, 34, 106, 64, 90, 70, 120), followHead: 1 },
+    {
+      id: 'cloak',
+      name: '斗篷(按键开关)',
+      role: 'accessory',
+      zIndex: 80,
+      rgba: fillBox(44, 94, 116, 186, 60, 52, 92),
+      followHead: 0,
+      toggleParam: 'ParamToggleCloak',
+      toggleLabel: '斗篷开关',
+      toggleDefault: 1,
+    },
+  ];
+
+  const encodePngNode = async (pixels: Uint8ClampedArray<ArrayBuffer>, size: number) => {
+    const page = new PNG({ width: size, height: size });
+    page.data = Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+    return new Uint8Array(PNG.sync.write(page));
+  };
+
+  const { cmo3Bytes, pageCount } = await buildCubismCmo3Project(
+    { name: '魔女_联觉', width, height, landmarks: lm, parts },
+    encodePngNode
+  );
+  assert.ok(pageCount >= 1);
+  assert.ok(cmo3Bytes.byteLength > 4096);
+
+  // 1. Parse & verify binary CAFF header, XOR obfuscation, BEB128 strings, and guard bytes
+  assert.equal(Buffer.from(cmo3Bytes.subarray(0, 4)).toString('ascii'), 'CAFF');
+  assert.deepEqual([...cmo3Bytes.subarray(4, 7)], [0, 0, 0]);
+  assert.equal(Buffer.from(cmo3Bytes.subarray(7, 11)).toString('ascii'), '----');
+  assert.equal(cmo3Bytes[cmo3Bytes.length - 2], 98); // 'b'
+  assert.equal(cmo3Bytes[cmo3Bytes.length - 1], 99); // 'c'
+
+  const dv = new DataView(cmo3Bytes.buffer, cmo3Bytes.byteOffset, cmo3Bytes.byteLength);
+  const keyI32 = dv.getInt32(14, false);
+  const keyU32 = keyI32 >>> 0;
+  // Cubism's Java CAFF reader computes the 64-bit XOR mask as `((long) key << 32) | key`
+  const keyHi32 = keyI32 < 0 ? 0xffffffff : keyU32;
+  const keyU8 = keyU32 & 0xff;
+  assert.equal(cmo3Bytes[26], 127); // NO_PREVIEW
+  assert.equal(cmo3Bytes[27], 127); // NO_PREVIEW
+
+  let pos = 54;
+  const entryCount = (dv.getUint32(pos, false) ^ keyU32) >>> 0;
+  pos += 4;
+  assert.equal(entryCount, pageCount + 1);
+
+  const readBeb128Str = (): string => {
+    let len = 0;
+    while (true) {
+      const b = cmo3Bytes[pos++] ^ keyU8;
+      len = (len << 7) | (b & 0x7f);
+      if ((b & 0x80) === 0) break;
+    }
+    const raw = new Uint8Array(len);
+    for (let i = 0; i < len; i++) raw[i] = cmo3Bytes[pos++] ^ keyU8;
+    return Buffer.from(raw).toString('utf8');
+  };
+
+  const entries: Array<{ path: string; tag: string; startPos: number; byteSize: number; comp: number }> = [];
+  for (let i = 0; i < entryCount; i++) {
+    const entryPath = readBeb128Str();
+    const tag = readBeb128Str();
+    const startHi = (dv.getUint32(pos, false) ^ keyHi32) >>> 0;
+    const startLo = (dv.getUint32(pos + 4, false) ^ keyU32) >>> 0;
+    assert.equal(startHi, 0);
+    pos += 8;
+    const byteSize = (dv.getUint32(pos, false) ^ keyU32) >>> 0;
+    pos += 4;
+    const isObf = cmo3Bytes[pos++] ^ keyU8;
+    assert.equal(isObf, 1);
+    const comp = cmo3Bytes[pos++] ^ keyU8;
+    pos += 8;
+    entries.push({ path: entryPath, tag, startPos: startLo, byteSize, comp });
+  }
+
+  // 2. Verify embedded PNG atlas entry decodes cleanly
+  const pngEntry = entries.find((e) => e.path === 'imageFileBuf_0.png')!;
+  assert.ok(pngEntry);
+  assert.equal(pngEntry.comp, 16); // Raw
+  const pngRaw = new Uint8Array(pngEntry.byteSize);
+  for (let i = 0; i < pngEntry.byteSize; i++) pngRaw[i] = cmo3Bytes[pngEntry.startPos + i] ^ keyU8;
+  const decodedAtlas = PNG.sync.read(Buffer.from(pngRaw));
+  assert.ok(decodedAtlas.width >= 256 && decodedAtlas.width === decodedAtlas.height);
+
+  // 3. Verify main.xml ZIP ("contents") unpacks & passes strict xs.id / xs.ref / idstr checks
+  const xmlEntry = entries.find((e) => e.path === 'main.xml')!;
+  assert.ok(xmlEntry);
+  assert.equal(xmlEntry.tag, 'main_xml');
+  assert.equal(xmlEntry.comp, 33); // Fast (ZIP)
+  const xmlZipBytes = new Uint8Array(xmlEntry.byteSize);
+  for (let i = 0; i < xmlEntry.byteSize; i++) xmlZipBytes[i] = cmo3Bytes[xmlEntry.startPos + i] ^ keyU8;
+  const xmlZip = await JSZip.loadAsync(xmlZipBytes);
+  const contentsFile = xmlZip.file('contents');
+  assert.ok(contentsFile, 'Expected main.xml ZIP stream to contain entry "contents"');
+  const xmlText = await contentsFile.async('text');
+
+  assert.ok(xmlText.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+  assert.ok(xmlText.includes('<CWarpDeformerSource '));
+  assert.ok(xmlText.includes('<CArtMeshSource '));
+  assert.ok(xmlText.includes('v="MULTIPLY"'), 'Expected multiply blend mode to map to ColorComposition MULTIPLY');
+  assert.ok(xmlText.includes('斗篷(按键开关)'), 'Expected Chinese layer localName to be preserved');
+  assert.ok(xmlText.includes('角度 X'), 'Expected localized Cubism parameter label to be preserved');
+  assert.match(xmlText, /<carray_list xs\.n="clipGuidList" count="1">\s*<CDrawableGuid xs\.ref="#\d+" \/>/);
+
+  const ids = new Set<string>();
+  for (const m of xmlText.matchAll(/\bxs\.id="(#\d+)"/g)) {
+    assert.ok(!ids.has(m[1]), `Duplicate xs.id=${m[1]} in main.xml`);
+    ids.add(m[1]);
+  }
+  assert.ok(ids.size > 100);
+  for (const m of xmlText.matchAll(/\bxs\.ref="(#\d+)"/g)) {
+    assert.ok(ids.has(m[1]), `Unresolved xs.ref=${m[1]} in main.xml`);
+  }
+  for (const m of xmlText.matchAll(/\bidstr="([^"]*)"/g)) {
+    assert.match(m[1], /^[A-Za-z_][A-Za-z0-9_]{0,62}$/, `Invalid Cubism idstr: ${m[1]}`);
+  }
+
+  // 4. Verify CLI `convertRigToCubismPackage(..., 'cmo3')` writes a .cmo3 file on disk
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'prism-cmo3-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const archive = new JSZip();
+  const layer = new PNG({ width: 24, height: 24 });
+  layer.data.fill(255);
+  archive.file('head_base.png', PNG.sync.write(layer));
+  archive.file('rig.model.json', JSON.stringify({ name: 'CliCmo3', parts: [{ role: 'head_base', file: 'head_base.png' }] }));
+  const inZip = path.join(dir, 'in.zip');
+  const outCmo3 = path.join(dir, 'out.cmo3');
+  await writeFile(inZip, await archive.generateAsync({ type: 'nodebuffer' }));
+  const cliRes = await convertRigToCubismPackage(inZip, outCmo3, 'CliCmo3', 'cmo3');
+  assert.ok(cliRes.bytes > 2048);
+  const diskBytes = await readFile(outCmo3);
+  assert.equal(diskBytes.subarray(0, 4).toString('ascii'), 'CAFF');
 });

@@ -17,7 +17,8 @@
     "test": "node --import tsx --test tests/*.test.ts",
     "layers-to-psd": "tsx scripts/layers-to-psd.ts",
     "layers-to-cubism": "tsx scripts/layers-to-cubism.ts",
-    "layers-to-vts": "tsx scripts/layers-to-cubism.ts --runtime"
+    "layers-to-vts": "tsx scripts/layers-to-cubism.ts --runtime",
+    "layers-to-cmo3": "tsx scripts/layers-to-cubism.ts --cmo3"
   },
   "repository": {
     "type": "git",

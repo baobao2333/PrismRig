@@ -59,6 +59,7 @@ import {
   exportRigLayersPsd,
   exportCubismPackageZip,
   exportVtsPackageZip,
+  exportCubismCmo3,
   exportHistoryBackupZip,
   importRigFromFile,
 } from './utils/exporter';
@@ -90,6 +91,7 @@ import {
 
 const RIG_BACKUP = { label: 'KomaRig 资产包', detail: '可重新导入', run: exportRigBundleZip };
 const EXPORT_FORMATS = [
+  { label: 'Cubism 工程文件 (.cmo3)', detail: '可编辑变形器与网格', run: exportCubismCmo3 },
   { label: 'VTube Studio 运行包', detail: '.moc3 + 纹理', run: exportVtsPackageZip },
   { label: 'Cubism 编辑素材', detail: '分组 PSD + 预设', run: exportCubismPackageZip },
   { label: '多图层 PSD', detail: 'Photoshop / Krita', run: exportRigLayersPsd },
@@ -1310,7 +1312,7 @@ export default function App() {
             ref={exportMenu}
             id="export-formats"
             popover="auto"
-            className="fixed inset-auto m-0 w-[280px] max-w-[calc(100vw-16px)] rounded-xl border border-[#E2DDD3] bg-white p-1.5 shadow-lg"
+            className="fixed inset-auto m-0 w-[296px] max-w-[calc(100vw-16px)] rounded-xl border border-[#E2DDD3] bg-white p-1.5 shadow-lg"
           >
             {EXPORT_FORMATS.map((format) => (
               <button

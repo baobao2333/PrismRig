@@ -3,8 +3,9 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { PNG } from 'pngjs';
 import type { AvatarLandmarks, PartRole } from '../src/types/rig.js';
-import { buildCubismEditorPackage, type CubismPartSource } from '../src/utils/cubismBuilder.js';
+import { buildCubismEditorPackage, sanitizeCubismModelId, type CubismPartSource } from '../src/utils/cubismBuilder.js';
 import { normalizeRole } from '../src/utils/rigArchive.js';
+import { buildCubismCmo3Project } from '../src/utils/vts/cmo3.js';
 import { buildVtsPackage } from '../src/utils/vts/package.js';
 
 interface ManifestPart {
@@ -122,7 +123,7 @@ export async function convertRigToCubismPackage(
   inputPath: string,
   outputZipPath: string,
   modelIdOverride?: string,
-  format: 'editor' | 'runtime' = 'editor',
+  format: 'editor' | 'runtime' | 'cmo3' = 'editor',
   options: ConvertRigOptions = {}
 ): Promise<{
   outputZipPath: string;
@@ -213,12 +214,29 @@ export async function convertRigToCubismPackage(
     maxYawDeg: options.maxYawDeg,
   };
   const name = modelIdOverride || displayName;
+  const encodePngNode = async (pixels: Uint8ClampedArray<ArrayBuffer>, size: number) => {
+    const page = new PNG({ width: size, height: size });
+    page.data = Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+    return PNG.sync.write(page);
+  };
+
+  if (format === 'cmo3') {
+    const { cmo3Bytes, rig } = await buildCubismCmo3Project(input, encodePngNode, name);
+    const absOut = path.resolve(outputZipPath);
+    await fs.mkdir(path.dirname(absOut), { recursive: true });
+    await fs.writeFile(absOut, cmo3Bytes);
+    return {
+      outputZipPath: absOut,
+      modelId: sanitizeCubismModelId(name),
+      width,
+      height,
+      layerCount: rig.meshes.length,
+      bytes: cmo3Bytes.byteLength,
+    };
+  }
+
   const { zip, modelId, layerCount } = format === 'runtime'
-    ? await buildVtsPackage(input, async (pixels, size) => {
-        const page = new PNG({ width: size, height: size });
-        page.data = Buffer.from(pixels.buffer);
-        return PNG.sync.write(page);
-      }, name)
+    ? await buildVtsPackage(input, encodePngNode, name)
     : buildCubismEditorPackage(input, name);
 
   const buf = await zip.generateAsync({ type: 'nodebuffer' });
@@ -247,11 +265,14 @@ export async function convertRigToCubismPackage(
   };
 }
 
-const runtime = process.argv[2] === '--runtime';
-const command = runtime ? 'layers-to-vts' : 'layers-to-cubism';
+const modeFlag = process.argv[2];
+const cliFormat: 'editor' | 'runtime' | 'cmo3' =
+  modeFlag === '--runtime' ? 'runtime' : modeFlag === '--cmo3' ? 'cmo3' : 'editor';
+const command =
+  cliFormat === 'runtime' ? 'layers-to-vts' : cliFormat === 'cmo3' ? 'layers-to-cmo3' : 'layers-to-cubism';
 
 async function cliMain() {
-  const rawArgs = process.argv.slice(runtime ? 3 : 2);
+  const rawArgs = process.argv.slice(modeFlag === '--runtime' || modeFlag === '--cmo3' ? 3 : 2);
   const positional: string[] = [];
   const options: ConvertRigOptions = {};
   for (let i = 0; i < rawArgs.length; i++) {
@@ -276,11 +297,13 @@ async function cliMain() {
     );
     process.exit(1);
   }
+  const resolvedFormat =
+    cliFormat === 'editor' && outputArg.toLowerCase().endsWith('.cmo3') ? 'cmo3' : cliFormat;
   const result = await convertRigToCubismPackage(
     inputArg,
     outputArg,
     modelIdArg,
-    runtime ? 'runtime' : 'editor',
+    resolvedFormat,
     options
   );
   console.log(

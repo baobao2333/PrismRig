@@ -9,7 +9,7 @@
 # PrismRig
 
 **From Flat Art to Living 2.5D**  
-**从任意一张静态 2D 角色插画出发，折射拆层、像素级修复、导出 Krita / Cubism 分层 PSD，并自动编译为可在 VTube Studio 直接运行的立体 Live2D（`.moc3`）模型**
+**从任意一张静态 2D 角色插画出发，折射拆层、像素级修复、导出 Krita / Cubism 分层 PSD，并自动编译为 Live2D Cubism 工程文件（`.cmo3`）与 VTube Studio 可运行模型（`.moc3`）**
 
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2F7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -28,8 +28,8 @@
 
 1. **AI 原画生成与高精度多层拆解**：将单张透明/非透明立绘自动拆解为 1:1 像素对齐的完整无空洞 RGBA 部件（含头部特写 ROI 精细五官与闭眼/张嘴差分）。
 2. **CV 像素修复与自动立体子件拓展**：自动去除 AI 拆层发丝白边（defringe），并从原图像素无色差拆出独立兽耳、头顶光环、人耳、肤色一致的 3/4 鼻影、前发投射内阴影以及发片/耳壁厚度层。
-3. **零原生 SDK 依赖的纯 TypeScript `.moc3` 编译器**：在浏览器端或 Node CLI 中直接输出符合 Cubism 3.00 规范的 `.moc3` + 纹理图集 + `.model3.json` + `.cdi3.json` + `.physics3.json`，拖入 **VTube Studio** 即可启用面捕与物理。
-4. **开放的二次创作出口**：同步支持导出 **Krita / Photoshop 兼容多图层 PSD**（便于画师重绘笔刷与精修）以及 **Cubism 分组编辑素材包**，不做封闭黑盒。
+3. **零原生 SDK 依赖的纯 TypeScript `.moc3` & `.cmo3` 双编译器**：在浏览器端或 Node CLI 中既可直接输出拖入 **VTube Studio** 即用的 `.moc3` 运行包，也可直接导出可在 **Live2D Cubism Editor** 中二次精修变形器树、网格与九轴关键帧的 **`.cmo3` 原生工程文件**。
+4. **开放的二次创作出口**：同步支持导出 **Live2D Cubism `.cmo3` 工程文件**、**Krita / Photoshop 兼容多图层 PSD**（便于画师重绘笔刷与精修）以及 **Cubism 分组编辑素材包**，彻底不做封闭黑盒。
 
 ---
 
@@ -56,7 +56,8 @@
   └─ 默认 ±45°（支持 ±60° 扩展）密集关键帧连续平滑转头，零色差、零切换跳变
         │
         ▼
-  VTube Studio 运行包 (.moc3 + 纹理集 + model3/cdi3/physics3.json)
+  ├─► VTube Studio 运行包 (.moc3 + 纹理集 + model3/cdi3/physics3.json)
+  └─► Live2D Cubism 原生工程文件 (.cmo3: 完整变形器树 + 中文部件 + 九轴关键帧)
 ```
 
 ### 现阶段已实现能力
@@ -68,6 +69,7 @@
   * 实时三轴头转、眼球跟踪、自动眨眼、呼吸与弹簧阻尼头发物理；支持画布上直接拖拽校准五官/发根/颈部锚点与悬停高亮网格。
   * IndexedDB 本地角色历史持久化，支持单角色 `.zip` 与批量历史备份导入/导出。
 * **立体 Live2D 自动绑定与多目标导出**
+  * **Live2D Cubism 原生工程文件（`.cmo3`）**：完整保留九轴/FK 变形器层级树、中文部件命名、参数九宫格关键帧、剪切蒙版与正片叠底（乘算）混合模式，可在 Cubism Editor 中直接打开继续调优。
   * **VTube Studio 运行包**：浏览器一键导出或 CLI 转换，解压后直接放入 `VTube Studio_Data/StreamingAssets/Live2DModels/` 并点击 Auto-Setup 即可追踪。
   * **Krita / Photoshop 兼容 PSD**：自动统一混合分辨率图层、保留中文图层名与合成预览。
   * **Cubism 编辑素材包**：带标准分组层级 PSD 与 `physics3.json` 物理模板。
@@ -119,6 +121,9 @@ npm start
 支持将已有的分层资产包（`.zip` / `rig.model.json` / 解压目录）直接批量转为 VTS 运行包、Cubism 编辑包或 Krita PSD：
 
 ```bash
+# 直接导出可在 Live2D Cubism Editor 中打开精修的原生 .cmo3 工程文件
+npm run layers-to-cmo3 -- avatar_parts.zip Avatar.cmo3 Avatar
+
 # 直接编译为 VTube Studio 运行包（默认 ±45° 立体连续绑定，可选 --max-yaw 60 / --extract）
 npm run layers-to-vts -- avatar_parts.zip Avatar_VTS.zip Avatar --max-yaw 45 --extract ./out/Avatar
 
@@ -166,6 +171,7 @@ PrismRig/
 │           ├── atlas.ts         # 自适应多页纹理图集排布
 │           ├── rig.ts           # 立体绑定器（TPS 脸型、仿射五官、动态 DrawOrder 等）
 │           ├── moc3.ts          # 零依赖 Cubism 3.00 .moc3 二进制编码器
+│           ├── cmo3.ts          # 零依赖 Live2D Cubism Editor .cmo3 (CAFF + main.xml) 工程生成器
 │           └── package.ts       # VTube Studio 完整运行包组装器
 └── tests/                       # 自动化单测（CLI/HTTP 通道、PSD、TPS/修复/.moc3 回读校验）
 ```
@@ -188,7 +194,7 @@ PrismRig 正处在快速迭代期，非常欢迎对 **Live2D 绑定、图形学�
 
 ## Thanks & Attribution（致谢与引用说明）
 
-PrismRig 站在了开源社区几位极优秀先驱者的肩膀上。在此明确说明本项目与以下三个核心参考项目之间的代码渊源、算法借鉴关系及开源协议边界：
+PrismRig 站在了开源社区几位极优秀先驱者的肩膀上。在此明确说明本项目与以下核心参考项目之间的代码渊源、算法借鉴关系及开源协议边界：
 
 1. **[`haskaomni/koma-rig`](https://github.com/haskaomni/koma-rig)**（MIT License）—— **上游代码基础（Direct Codebase Foundation）**
    * PrismRig 直接基于 `koma-rig` 的 MIT 开源代码库演进而来，继承并扩展了其双引擎 AI 生成/拆件 Web 工作台架构、实时 2.5D 舞台与物理引擎、IndexedDB 历史管理、Cloudflare Workers 适配层以及纯 TypeScript Cubism 3.00 `.moc3` 二进制写入器基础。
@@ -201,6 +207,9 @@ PrismRig 站在了开源社区几位极优秀先驱者的肩膀上。在此明�
 3. **[`hyperlogue/catchlight`](https://github.com/hyperlogue/catchlight)**（MIT / Apache-2.0）—— **AI 拆层修复管线与路线图启发（Clean-Room Pipeline & Roadmap Inspiration）**
    * PrismRig 的 AI 拆层像素修复思路（如 [`src/utils/vts/repair.ts`](./src/utils/vts/repair.ts) 中的发丝半透明边缘去白边 / unmatting）以及后续路线图中「使用 AI 多角度光头转头图仅作关键点/剪影几何监督、而不做贴图交叉淡化」的演进方向，均深受 `catchlight` 架构设计的启发。
    * **协议与实现边界声明**：PrismRig **未复制 `catchlight` 的任何 Rust 源代码或预训练模型权重**，所有修复与绑定模块均为独立 TypeScript 实现。
+
+4. **[`Eatgrapes/moc2cmo`](https://github.com/Eatgrapes/moc2cmo)**（MIT License）与 **[`wader/fq`](https://github.com/wader/fq)**（MIT License）—— **`.cmo3` / `CAFF` 工程容器格式参考（Format Specification Reference）**
+   * [`src/utils/vts/cmo3.ts`](./src/utils/vts/cmo3.ts) 中的 `CAFF` 二进制归档头（BEB128 字符串编码、XOR 混淆、ZIP `contents` 压缩流）及 Cubism `main.xml` 对象序列化结构参考了 `moc2cmo` 与 `fq`（`format/caff`）对容器规范的开源研究文档，并基于 PrismRig 的 `RuntimeRig` 变形器树与中文部件元数据由纯 TypeScript 从零独立实现。
 
 ---
 

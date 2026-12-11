@@ -164,3 +164,13 @@ export async function exportVtsPackageZip(model: AvatarModel): Promise<void> {
   const content = await zip.generateAsync({ type: 'blob' });
   triggerDownload(content, `${sanitizeFileStem(model.name)}_vts.zip`);
 }
+
+export async function exportCubismCmo3(model: AvatarModel): Promise<void> {
+  const { buildCubismCmo3Project } = await import('./vts/cmo3');
+  const { cmo3Bytes } = await buildCubismCmo3Project(await loadCubismInputFromModel(model), encodeAtlasPng);
+  const blob = new Blob(
+    [cmo3Bytes.buffer.slice(cmo3Bytes.byteOffset, cmo3Bytes.byteOffset + cmo3Bytes.byteLength) as ArrayBuffer],
+    { type: 'application/octet-stream' }
+  );
+  triggerDownload(blob, `${sanitizeFileStem(model.name)}.cmo3`);
+}
