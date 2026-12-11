@@ -195,13 +195,13 @@ function buildHeadWarpCage(
       const pitchTaperX = colNorm * ey * rowPitchWidth[row] * Rx;
       let shiftY = 0;
       if (ey >= 0) {
-        // Look-Up: whole skull tilts up while center chin (row=2, col=1) lifts highest to flatten V-chin!
-        const rowLift = row === 0 ? 0.115 : row === 1 ? 0.132 : col === 1 ? 0.185 : 0.148;
+        // Look-Up (Aiduo 3.0 ground truth): top rim dips back slightly (+0.03*faceWY) while center chin (row=2,col=1) lifts -0.24*faceWY!
+        const rowLift = row === 0 ? -0.032 : row === 1 ? 0.145 : col === 1 ? 0.240 : 0.185;
         shiftY = -ey * rowLift * faceWY * liftGain;
       } else {
-        // Look-Down: crown (row=0) & chin (row=2) roll down together so total head height never stretches!
+        // Look-Down (Aiduo 3.0 ground truth): features (row=1) roll strongly down (+0.32*faceWY) inside compact skull (+0.20*faceWY)!
         const down = -ey;
-        const rowDrop = row === 0 ? 0.155 : row === 1 ? 0.190 : 0.152;
+        const rowDrop = row === 0 ? 0.195 : row === 1 ? 0.325 : 0.188;
         shiftY = down * rowDrop * faceWY * dropGain;
       }
 
@@ -1329,12 +1329,21 @@ export class Live2DWebGLRenderer {
         y += cageDelta[1] * headBlend;
 
         const microScale = 0.55 * turnGain;
-        if (part.role === 'front_hair' || part.role === 'headpiece' || part.role === 'hairpin' || part.role === 'accessory') {
+        if (part.role === 'hair_crown') {
+          // 3D Occipital Cranium (`后脑勺`): counter-rotates opposite to face on BOTH AngleX and AngleY!
+          const uSigned = ((ux - lm.headCenter.x) / Math.max(0.02, Rx)) * (ax >= 0 ? 1 : -1);
+          const occW = smoothstep(0.15, -0.65, uSigned);
+          x -= ax * 0.26 * Rx * cornerDamp * turnGain * occW * headBlend;
+          y += (ay >= 0 ? ay * 0.14 * liftGain : ay * 0.16 * dropGain) * Ry * cornerDamp * (0.35 + 0.65 * occW) * headBlend;
+        } else if (part.role === 'front_hair' || part.role === 'headpiece' || part.role === 'hairpin' || part.role === 'accessory') {
           const domeMeridian = smoothstep(lm.headCenter.y - 1.45 * Ry, lm.headCenter.y - 0.30 * Ry, uy);
           x += ax * (0.012 + 0.036 * domeMeridian) * Rx * cornerDamp * microScale * headBlend;
+          y += (ay >= 0 ? -ay * 0.045 * liftGain : -ay * 0.085 * dropGain) * Ry * domeMeridian * headBlend;
         } else if (part.role === 'back_hair') {
           const upperWeight = smoothstep(lm.headPivot.y + 0.35, lm.headCenter.y - 0.02, uy);
-          x -= ax * 0.18 * Rx * cornerDamp * microScale * (0.28 + 0.72 * upperWeight);
+          x -= ax * 0.24 * Rx * cornerDamp * microScale * (0.28 + 0.72 * upperWeight);
+          // 3D Occipital Counter-Pitch: rear hair drops down on Look-Up and rises up on Look-Down!
+          y += (ay >= 0 ? ay * 0.22 * liftGain : ay * 0.26 * dropGain) * Ry * cornerDamp * upperWeight;
         } else if (isFaceFeature) {
           // SOP 04 3-tier eyeball depth parallax (Inner sclera / Mid iris / Outer catchlight) + nose bridge lead!
           const tierMul =
@@ -1346,7 +1355,7 @@ export class Live2DWebGLRenderer {
                   ? 1.22
                   : 1.0;
           x += ax * 0.032 * Rx * cornerDamp * microScale * parallaxGain * tierMul * headBlend;
-          y += -ay * 0.014 * Ry * cornerDamp * parallaxGain * tierMul * headBlend;
+          y += (ay >= 0 ? -ay * 0.042 * liftGain : -ay * 0.075 * dropGain) * Ry * cornerDamp * parallaxGain * tierMul * headBlend;
         }
 
         const [rx, ry] = rotateIsotropic(x, y, lm.headPivot.x, lm.headPivot.y, cosH, sinH, aspect);

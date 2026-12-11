@@ -1983,6 +1983,162 @@ function splitSingleLayerEyeCommercial(
   return out;
 }
 
+/**
+ * Commercial 3D Occipital Cranium Completion (涛姐ryla SOP: "加个后脑勺"):
+ * Many PSDs (or narrow crown caps) lack a full-width rear cranium hemisphere behind `head_base`,
+ * causing a flat/hollow notch at the back of the head on diagonal turns (`左上 / 右上 / 左下 / 右下`).
+ * Builds a color-matched, subtly shaded & outlined occipital hair sphere strictly inset inside the
+ * rest-pose upper-hair union envelope (0px visible difference at rest; emerges smoothly as a round 3D 后脑勺 on turns!).
+ */
+function synthesizeOccipitalCrownDome(
+  parts: CubismPartSource[],
+  width: number,
+  height: number,
+  lm: AvatarLandmarks
+): CubismPartSource | null {
+  // Only synthesize when the model has NO explicit `hair_crown` (`后脑勺 / 头顶发包`) layer!
+  const existingCrown = parts.find((p) => p.visible !== false && !p.toggleParam && p.role === 'hair_crown');
+  if (existingCrown) return null;
+
+  // Measure strictly from upper skull hair (`front_hair` + `side_hair`), NEVER from `back_hair` (which may contain wings/flared curls!)
+  const hairSources = parts.filter(
+    (p) =>
+      p.visible !== false &&
+      !p.toggleParam &&
+      (p.role === 'front_hair' || p.role === 'side_hair_l' || p.role === 'side_hair_r')
+  );
+  if (hairSources.length === 0) return null;
+
+  const cx = lm.headCenter.x * width;
+  const cy = lm.headCenter.y * height;
+  const rx = Math.max(12, lm.faceRadius.rx * width);
+  const ry = Math.max(12, lm.faceRadius.ry * height);
+
+  const scanTop = Math.max(2, Math.round(cy - 1.95 * ry));
+  const scanBot = Math.min(height - 3, Math.round(cy + 0.35 * ry));
+  let envTop = height;
+  const rowLeft = new Int32Array(height).fill(width);
+  const rowRight = new Int32Array(height).fill(-1);
+
+  for (let y = scanTop; y <= scanBot; y++) {
+    const rowOff = y * width;
+    let lHit = width;
+    let rHit = -1;
+    for (const hp of hairSources) {
+      const data = hp.rgba;
+      for (let x = Math.max(2, Math.round(cx - 1.55 * rx)); x <= Math.min(width - 3, Math.round(cx + 1.55 * rx)); x++) {
+        if (data[(rowOff + x) * 4 + 3] > 150) {
+          if (x < lHit) lHit = x;
+          if (x > rHit) rHit = x;
+        }
+      }
+    }
+    if (rHit > lHit + 8) {
+      if (y < envTop) envTop = y;
+      rowLeft[y] = lHit;
+      rowRight[y] = rHit;
+    }
+  }
+  if (envTop >= scanBot - 16) return null;
+
+  const colorSrc = parts.find((p) => p.visible !== false && p.role === 'front_hair') ?? hairSources[0];
+  const fillSamplesR: number[] = [];
+  const fillSamplesG: number[] = [];
+  const fillSamplesB: number[] = [];
+  let lineR = 95, lineG = 62, lineB = 82, lineLumBest = 999;
+
+  for (let y = envTop + 6; y <= Math.min(scanBot, Math.round(cy)); y += 3) {
+    const rowOff = y * width;
+    for (let x = Math.max(0, Math.round(cx - 1.2 * rx)); x <= Math.min(width - 1, Math.round(cx + 1.2 * rx)); x += 3) {
+      const i = (rowOff + x) * 4;
+      if (colorSrc.rgba[i + 3] < 235) continue;
+      const r = colorSrc.rgba[i], g = colorSrc.rgba[i + 1], b = colorSrc.rgba[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum > 145 && lum < 244) {
+        fillSamplesR.push(r);
+        fillSamplesG.push(g);
+        fillSamplesB.push(b);
+      } else if (lum > 35 && lum < lineLumBest) {
+        lineLumBest = lum;
+        lineR = r; lineG = g; lineB = b;
+      }
+    }
+  }
+  if (fillSamplesR.length < 12) return null;
+  fillSamplesR.sort((a, b) => a - b);
+  fillSamplesG.sort((a, b) => a - b);
+  fillSamplesB.sort((a, b) => a - b);
+  const mid = Math.floor(fillSamplesR.length * 0.48);
+  const baseR = fillSamplesR[mid];
+  const baseG = fillSamplesG[mid];
+  const baseB = fillSamplesB[mid];
+  if (lineLumBest > 140) {
+    lineR = Math.round(baseR * 0.58);
+    lineG = Math.round(baseG * 0.52);
+    lineB = Math.round(baseB * 0.58);
+  }
+
+  // True round human cranium sphere (tapers smoothly inward below temple/ear, NEVER flaring out like a kerchief!)
+  const domeTop = envTop + 2;
+  const domeBot = Math.min(scanBot, Math.round(cy + 0.28 * ry));
+  const domeCy = domeTop + (domeBot - domeTop) * 0.50;
+  const domeRy = Math.max(12, (domeBot - domeTop) * 0.50);
+  const domeRx = rx * 1.18;
+
+  const rgba = createBlank(width, height);
+  let written = 0;
+  for (let y = domeTop; y <= domeBot; y++) {
+    const envL = rowLeft[y];
+    const envR = rowRight[y];
+    if (envR <= envL + 6) continue;
+    const ny = (y - domeCy) / domeRy;
+    if (Math.abs(ny) >= 1) continue;
+    const ellipHalfW = domeRx * Math.sqrt(Math.max(0, 1 - ny * ny));
+    const xL = Math.max(envL + 2, Math.round(cx - ellipHalfW));
+    const xR = Math.min(envR - 2, Math.round(cx + ellipHalfW));
+    if (xR <= xL + 4) continue;
+    const rowSpanHalf = (xR - xL) * 0.5;
+    const rowMid = (xL + xR) * 0.5;
+    const rowOff = y * width;
+
+    for (let x = xL; x <= xR; x++) {
+      const u = (x - rowMid) / Math.max(1, rowSpanHalf);
+      const rNorm = Math.hypot(u * 0.92, ny * 0.92);
+      const shade = 0.98 - 0.06 * Math.min(1, rNorm * rNorm);
+      const edgeDistPx = Math.min(x - xL, xR - x, y - domeTop, domeBot - y);
+      const i = (rowOff + x) * 4;
+      if (edgeDistPx <= 1.5) {
+        const aa = edgeDistPx <= 0.5 ? 150 : 240;
+        rgba[i] = Math.round(baseR * 0.4 + lineR * 0.6);
+        rgba[i + 1] = Math.round(baseG * 0.4 + lineG * 0.6);
+        rgba[i + 2] = Math.round(baseB * 0.4 + lineB * 0.6);
+        rgba[i + 3] = aa;
+      } else {
+        rgba[i] = Math.min(255, Math.round(baseR * shade));
+        rgba[i + 1] = Math.min(255, Math.round(baseG * shade));
+        rgba[i + 2] = Math.min(255, Math.round(baseB * shade));
+        rgba[i + 3] = 255;
+      }
+      written++;
+    }
+  }
+  if (written < 120) return null;
+
+  const headZ = parts.find((p) => p.visible !== false && p.role === 'head_base')?.zIndex ?? 40;
+  return {
+    id: 'part_occipital_crown',
+    name: '立体后脑勺(补全)',
+    role: 'hair_crown',
+    zIndex: headZ - 4,
+    rgba,
+    opacity: 1,
+    visible: true,
+    followHead: 1,
+    physicsWeight: 0,
+    view: 'front',
+  };
+}
+
 export function expandVolumetricSubparts(
   parts: CubismPartSource[],
   width: number,
@@ -2080,8 +2236,14 @@ export function expandVolumetricSubparts(
     }
   }
 
+  const occipitalDome = synthesizeOccipitalCrownDome(parts, width, height, lm);
   const expanded: CubismPartSource[] = [];
+  let occipitalInserted = false;
   for (const part of parts) {
+    if (!occipitalInserted && occipitalDome && part.zIndex >= occipitalDome.zIndex) {
+      expanded.push(occipitalDome);
+      occipitalInserted = true;
+    }
     if (part.visible === false) {
       expanded.push(part);
       continue;
@@ -2102,6 +2264,9 @@ export function expandVolumetricSubparts(
     } else {
       expanded.push(part);
     }
+  }
+  if (!occipitalInserted && occipitalDome) {
+    expanded.push(occipitalDome);
   }
   return expanded;
 }

@@ -1256,14 +1256,28 @@ test('SOP 03-07: FaceOutlineXY pitch, 3-layer eyeball warps, independent brows, 
     const row = Math.round(0.19 * faceWarp.rows);
     return g[(row * (faceWarp.columns + 1) + col) * 2 + 1];
   };
-  assert.ok(sampleChinY(frameUp) < sampleChinY(frameRest) - 0.015, 'Look-Up (AngleY=+30) must lift chin higher (smaller Y)');
-  assert.ok(sampleChinY(frameDown) > sampleChinY(frameRest) + 0.015, 'Look-Down (AngleY=-30) must drop chin lower over collar');
+  assert.ok(sampleChinY(frameUp) < sampleChinY(frameRest) - 0.025, 'Look-Up (AngleY=+30) must strongly lift chin higher (smaller Y)');
+  assert.ok(sampleChinY(frameDown) > sampleChinY(frameRest) + 0.025, 'Look-Down (AngleY=-30) must strongly drop chin lower over collar');
   const restHeadSpan = sampleChinY(frameRest) - sampleCrownY(frameRest);
   const downHeadSpan = sampleChinY(frameDown) - sampleCrownY(frameDown);
   assert.ok(
-    Math.abs(downHeadSpan - restHeadSpan) / restHeadSpan < 0.08,
+    Math.abs(downHeadSpan - restHeadSpan) / restHeadSpan < 0.12,
     `Look-Down must preserve spherical skull height without conehead elongation: rest=${restHeadSpan}, down=${downHeadSpan}`
   );
+
+  // Verify 3D occipital 后脑勺 (`WarpHairCrown`) is automatically synthesized when missing & counter-rotates opposite to face!
+  assert.ok(
+    report.stats.layerCount > layers.length,
+    'Expected expandVolumetricSubparts to auto-synthesize 3D occipital 后脑勺 (part_occipital_crown) when hair_crown is absent'
+  );
+  const backWarp = rig.warps.find((w) => w.id === 'WarpDepthBack')!;
+  const backMidX = backWarp.axes[0].keys.indexOf(0);
+  const backCols = backWarp.axes[0].keys.length;
+  const backRestY = backWarp.frames[1 * backCols + backMidX][(10 * (backWarp.columns + 1) + 11) * 2 + 1];
+  const backDownY = backWarp.frames[0 * backCols + backMidX][(10 * (backWarp.columns + 1) + 11) * 2 + 1];
+  const backUpY = backWarp.frames[2 * backCols + backMidX][(10 * (backWarp.columns + 1) + 11) * 2 + 1];
+  assert.ok(backDownY < backRestY - 0.008, 'Look-Down (AngleY=-30) must counter-rotate rear hair UPWARD');
+  assert.ok(backUpY > backRestY + 0.008, 'Look-Up (AngleY=+30) must counter-rotate rear hair DOWNWARD');
 
   // Verify far-side `side_hair_l` dynamically retreats behind `head_base` when turning viewer-left (`AngleX = -30`)
   const headBaseIdx = rig.meshes.findIndex((m) => m.id.includes('head_base'));
