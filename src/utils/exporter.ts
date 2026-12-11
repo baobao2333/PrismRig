@@ -130,7 +130,14 @@ export async function loadCubismInputFromModel(model: AvatarModel): Promise<Cubi
     };
   });
 
-  return { name: model.name, width, height, landmarks: model.landmarks, parts: cubismParts };
+  return {
+    name: model.name,
+    width,
+    height,
+    landmarks: model.landmarks,
+    parts: cubismParts,
+    ...(model.headTuning ? { headTuning: model.headTuning } : {}),
+  };
 }
 
 export async function exportCubismPackageZip(model: AvatarModel): Promise<void> {

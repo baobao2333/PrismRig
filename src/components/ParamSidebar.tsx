@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { RotateCcw, Sliders, Wind, Smile, Sparkles } from 'lucide-react';
-import type { RigParams } from '../types/rig';
+import { ChevronDown, ChevronUp, RotateCcw, Sliders, Wind, Smile, Sparkles } from 'lucide-react';
+import type { HeadRigTuning, RigParams } from '../types/rig';
 
 export interface ToggleControlItem {
   id: string;
@@ -12,8 +12,10 @@ interface ParamSidebarProps {
   params: RigParams;
   liveParams: RigParams;
   toggles?: ToggleControlItem[];
+  headTuning?: HeadRigTuning;
   onParamChange: <K extends keyof RigParams>(key: K, value: RigParams[K]) => void;
   onToggleChange?: (paramId: string, value: number) => void;
+  onHeadTuningChange?: (patch: Partial<HeadRigTuning> | null) => void;
   onResetParams: () => void;
 }
 
@@ -94,11 +96,14 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
   params,
   liveParams,
   toggles = [],
+  headTuning,
   onParamChange,
   onToggleChange,
+  onHeadTuningChange,
   onResetParams,
 }) => {
   const [tab, setTab] = useState<InspectorTab>('all');
+  const [tuningOpen, setTuningOpen] = useState(false);
 
   const showFace = tab === 'face' || tab === 'all';
   const showPhysics = tab === 'physics' || tab === 'all';
@@ -230,6 +235,80 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
                 decimals={1}
                 onChange={(v) => onParamChange('angleZ', v)}
               />
+
+              {onHeadTuningChange && (
+                <div className="mt-2 pt-2 border-t border-[#F1EDE5]">
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => setTuningOpen((o) => !o)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#254EDB] hover:text-[#1D3FB3] cursor-pointer"
+                    >
+                      {tuningOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      九轴泛化微调 (FaceOutlineXY)
+                    </button>
+                    {headTuning && Object.keys(headTuning).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onHeadTuningChange(null)}
+                        className="text-[10px] text-[#7D766C] hover:text-[#254EDB] cursor-pointer"
+                      >
+                        重置倍率
+                      </button>
+                    )}
+                  </div>
+                  {tuningOpen && (
+                    <div className="mt-1.5 space-y-0.5 rounded-lg bg-[#FAF8F4] border border-[#EAE5DC] px-2.5 py-1.5">
+                      <FaderRow
+                        label="左右转头幅度"
+                        paramCode="TurnGain"
+                        value={headTuning?.faceTurnGain ?? 1.0}
+                        min={0.65}
+                        max={1.35}
+                        step={0.02}
+                        onChange={(v) => onHeadTuningChange({ faceTurnGain: v })}
+                      />
+                      <FaderRow
+                        label="抬头提下巴"
+                        paramCode="ChinLift"
+                        value={headTuning?.chinLiftGain ?? 1.0}
+                        min={0.55}
+                        max={1.45}
+                        step={0.02}
+                        onChange={(v) => onHeadTuningChange({ chinLiftGain: v })}
+                      />
+                      <FaderRow
+                        label="低头收下巴"
+                        paramCode="ChinDrop"
+                        value={headTuning?.chinDropGain ?? 1.0}
+                        min={0.55}
+                        max={1.45}
+                        step={0.02}
+                        onChange={(v) => onHeadTuningChange({ chinDropGain: v })}
+                      />
+                      <FaderRow
+                        label="五官立体视差"
+                        paramCode="Parallax"
+                        value={headTuning?.featureParallaxGain ?? 1.0}
+                        min={0.65}
+                        max={1.35}
+                        step={0.02}
+                        onChange={(v) => onHeadTuningChange({ featureParallaxGain: v })}
+                      />
+                      <FaderRow
+                        label="侧发退后角度"
+                        paramCode="SideFlip°"
+                        value={headTuning?.sideHairFlipDeg ?? 3}
+                        min={1}
+                        max={24}
+                        step={1}
+                        decimals={0}
+                        onChange={(v) => onHeadTuningChange({ sideHairFlipDeg: v })}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
 
             <section className="rounded-xl border border-[#E5E0D6] bg-white p-3.5 shadow-[0_1px_2px_rgba(26,25,23,0.03)]">
@@ -258,6 +337,16 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
                 max={1}
                 step={0.01}
                 onChange={(v) => onParamChange('eyeROpen', v)}
+              />
+              <FaderRow
+                label="笑眼弯弧 (⌒)"
+                paramCode="EyeSmile"
+                value={params.eyeSmile ?? 0}
+                liveValue={liveParams.eyeSmile ?? 0}
+                min={0}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('eyeSmile', v)}
               />
               <FaderRow
                 label="视线左右"

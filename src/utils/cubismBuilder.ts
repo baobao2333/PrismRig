@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import type { AvatarLandmarks, PartRole } from '../types/rig';
+import type { AvatarLandmarks, HeadRigTuning, PartRole } from '../types/rig';
 import { buildGroupedPsd, type PsdGroupInput, type PsdLayerInput, type PsdNodeInput } from './psdBuilder';
 
 export interface CubismPartSource {
@@ -37,6 +37,8 @@ export interface CubismPackageInput {
   parts: CubismPartSource[];
   /** Target yaw half-range in degrees (default 60 when side views are present, or 45/60 for enhanced 3D parallax). */
   maxYawDeg?: number;
+  /** Generalized Head 9-Axis tuning parameters carried from Studio Console into VTS .moc3 & QA renders. */
+  headTuning?: HeadRigTuning;
 }
 
 export interface CubismLayerMapping {

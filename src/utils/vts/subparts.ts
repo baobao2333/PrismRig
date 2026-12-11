@@ -1737,6 +1737,252 @@ function splitEyeOuterHighlight(
   ];
 }
 
+/**
+ * Separates a single-layer anime eye (`eye_l` / `eye_r`) into commercial non-compressing layers:
+ *   - Optional floating `eyebrows` (if separated above the upper eyelid by a transparent gap)
+ *   - `eye_sclera_l/r` (closing eyelid aperture clipping mask)
+ *   - `eye_iris_l/r` (100% round unsquashed eyeball clipped to sclera)
+ *   - `eye_lash_l/r` (rigid-thickness upper & lower eyelash stroke that sweeps down without squashing)
+ *   - `eye_highlight_outer_l/r` (floating specular catchlights)
+ */
+function splitSingleLayerEyeCommercial(
+  eyePart: CubismPartSource,
+  width: number,
+  height: number,
+  isLeft: boolean,
+  extractHighlight: boolean
+): CubismPartSource[] {
+  const hlSplit = extractHighlight ? splitEyeOuterHighlight(eyePart, width, height, isLeft) : [eyePart];
+  const basePart = hlSplit[0];
+  const hlParts = hlSplit.slice(1);
+  const src = basePart.rgba;
+
+  let minX = width, maxX = -1, minY = height, maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (src[(y * width + x) * 4 + 3] > 24) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX - minX < 16 || maxY - minY < 14) return hlSplit;
+
+  // 1) Detect optional floating eyebrow separated above the eye by >= 3 empty rows
+  let eyeTopY = minY;
+  let browCutY = -1;
+  const searchLimitY = minY + Math.floor((maxY - minY) * 0.55);
+  let seenTopStroke = false;
+  let gapRun = 0;
+  for (let y = minY; y <= searchLimitY; y++) {
+    let rowVisible = false;
+    for (let x = minX; x <= maxX; x++) {
+      if (src[(y * width + x) * 4 + 3] > 24) {
+        rowVisible = true;
+        break;
+      }
+    }
+    if (rowVisible) {
+      if (seenTopStroke && gapRun >= 3) {
+        browCutY = y - Math.ceil(gapRun * 0.5);
+        eyeTopY = y;
+        break;
+      }
+      seenTopStroke = true;
+      gapRun = 0;
+    } else if (seenTopStroke) {
+      gapRun++;
+    }
+  }
+
+  const eyeW = maxX - minX + 1;
+  const eyeH = maxY - eyeTopY + 1;
+  if (eyeH < 12) return hlSplit;
+
+  // 2) Trace dark upper eyelash stroke vs brighter eyeball interior column-by-column
+  const lashBotByCol = new Int32Array(eyeW).fill(-1);
+  const colTopByCol = new Int32Array(eyeW).fill(-1);
+  const colBotByCol = new Int32Array(eyeW).fill(-1);
+  let lashCols = 0;
+  let brightCols = 0;
+
+  for (let cx = 0; cx < eyeW; cx++) {
+    const x = minX + cx;
+    let cTop = -1;
+    let cBot = -1;
+    for (let y = eyeTopY; y <= maxY; y++) {
+      if (src[(y * width + x) * 4 + 3] > 35) {
+        if (cTop < 0) cTop = y;
+        cBot = y;
+      }
+    }
+    if (cTop < 0 || cBot - cTop < 4) continue;
+    colTopByCol[cx] = cTop;
+    colBotByCol[cx] = cBot;
+    const maxLashY = cTop + Math.max(3, Math.floor((cBot - cTop) * 0.52));
+    let lastDarkY = -1;
+    let hasBrightBelow = false;
+    for (let y = cTop; y <= cBot; y++) {
+      const i = (y * width + x) * 4;
+      if (src[i + 3] <= 35) continue;
+      const lum = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+      if (y <= maxLashY && lum < 96 && !hasBrightBelow) {
+        lastDarkY = y;
+      } else if (lum > 112) {
+        hasBrightBelow = true;
+      }
+    }
+    if (lastDarkY >= cTop) {
+      lashBotByCol[cx] = lastDarkY;
+      lashCols++;
+    }
+    if (hasBrightBelow) brightCols++;
+  }
+
+  if (lashCols < eyeW * 0.35 || brightCols < eyeW * 0.30) {
+    return hlSplit;
+  }
+
+  // Fill missing side columns & smooth lashBotByCol so the eyelid cut is silky smooth
+  let lastValid = eyeTopY + Math.round(eyeH * 0.25);
+  for (let cx = 0; cx < eyeW; cx++) {
+    if (lashBotByCol[cx] >= 0) lastValid = lashBotByCol[cx];
+    else if (colTopByCol[cx] >= 0) lashBotByCol[cx] = Math.min(colBotByCol[cx], Math.max(colTopByCol[cx] + 2, lastValid));
+  }
+  const smoothLashBot = new Float32Array(eyeW);
+  for (let cx = 0; cx < eyeW; cx++) {
+    let s = 0, n = 0;
+    for (let k = -2; k <= 2; k++) {
+      const nx = cx + k;
+      if (nx >= 0 && nx < eyeW && lashBotByCol[nx] >= 0) {
+        s += lashBotByCol[nx];
+        n++;
+      }
+    }
+    smoothLashBot[cx] = n > 0 ? s / n : eyeTopY + eyeH * 0.25;
+  }
+
+  const browRgba = browCutY > minY ? createBlank(width, height) : null;
+  const scleraRgba = createBlank(width, height);
+  const irisRgba = createBlank(width, height);
+  const lashRgba = createBlank(width, height);
+
+  if (browRgba) {
+    for (let y = minY; y < browCutY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const i = (y * width + x) * 4;
+        if (src[i + 3] > 8) copyPixel(browRgba, src, i, 1);
+      }
+    }
+  }
+
+  for (let cx = 0; cx < eyeW; cx++) {
+    const x = minX + cx;
+    const cTop = colTopByCol[cx];
+    const cBot = colBotByCol[cx];
+    if (cTop < 0) continue;
+    const cutY = Math.round(smoothLashBot[cx]);
+    // Sample eyeball top RGB just below cutY to extend 2px under the upper eyelash (zero gap on gaze/smile!)
+    const sampleY = Math.min(cBot, cutY + 2);
+    const si = (sampleY * width + x) * 4;
+    const fillR = src[si + 3] > 40 ? src[si] : 246;
+    const fillG = src[si + 3] > 40 ? src[si + 1] : 238;
+    const fillB = src[si + 3] > 40 ? src[si + 2] : 240;
+
+    for (let y = eyeTopY; y <= maxY; y++) {
+      const i = (y * width + x) * 4;
+      const a = src[i + 3];
+      if (a <= 8) continue;
+
+      if (y <= cutY) {
+        copyPixel(lashRgba, src, i, 1);
+        // 2px overlap cushion under the inner rim of the upper lash so iris/sclera have zero gap
+        if (y >= cutY - 2 && cBot > cutY + 1) {
+          scleraRgba[i] = 250;
+          scleraRgba[i + 1] = 246;
+          scleraRgba[i + 2] = 248;
+          scleraRgba[i + 3] = a;
+          irisRgba[i] = fillR;
+          irisRgba[i + 1] = fillG;
+          irisRgba[i + 2] = fillB;
+          irisRgba[i + 3] = a;
+        }
+      } else {
+        if (y === cutY + 1) {
+          copyPixel(lashRgba, src, i, 0.35);
+        }
+        scleraRgba[i] = 250;
+        scleraRgba[i + 1] = 246;
+        scleraRgba[i + 2] = 248;
+        scleraRgba[i + 3] = a;
+        copyPixel(irisRgba, src, i, 1);
+      }
+    }
+  }
+
+  if (!hasVisiblePixels(irisRgba, 24) || !hasVisiblePixels(lashRgba, 20)) {
+    return hlSplit;
+  }
+
+  const out: CubismPartSource[] = [];
+  if (browRgba && hasVisiblePixels(browRgba, 12)) {
+    out.push({
+      id: `${eyePart.id}_brow`,
+      name: isLeft ? '左眉(分离)' : '右眉(分离)',
+      role: 'eyebrows',
+      zIndex: eyePart.zIndex + 4,
+      rgba: browRgba,
+      opacity: eyePart.opacity ?? 1,
+      visible: true,
+      followHead: 1,
+      physicsWeight: 0,
+      view: 'front',
+    });
+  }
+  out.push(
+    {
+      id: `${eyePart.id}_sclera`,
+      name: isLeft ? '左眼白遮罩' : '右眼白遮罩',
+      role: isLeft ? 'eye_sclera_l' : 'eye_sclera_r',
+      zIndex: eyePart.zIndex,
+      rgba: scleraRgba,
+      opacity: eyePart.opacity ?? 1,
+      visible: true,
+      followHead: 1,
+      physicsWeight: 0,
+      view: 'front',
+    },
+    {
+      id: `${eyePart.id}_iris`,
+      name: isLeft ? '左虹膜眼瞳' : '右虹膜眼瞳',
+      role: isLeft ? 'eye_iris_l' : 'eye_iris_r',
+      zIndex: eyePart.zIndex + 1,
+      rgba: irisRgba,
+      opacity: eyePart.opacity ?? 1,
+      visible: true,
+      followHead: 1,
+      physicsWeight: 0,
+      view: 'front',
+    },
+    {
+      id: `${eyePart.id}_lash`,
+      name: isLeft ? '左眼皮睫毛' : '右眼皮睫毛',
+      role: isLeft ? 'eye_lash_l' : 'eye_lash_r',
+      zIndex: eyePart.zIndex + 2,
+      rgba: lashRgba,
+      opacity: eyePart.opacity ?? 1,
+      visible: true,
+      followHead: 1,
+      physicsWeight: 0,
+      view: 'front',
+    },
+    ...hlParts
+  );
+  return out;
+}
+
 export function expandVolumetricSubparts(
   parts: CubismPartSource[],
   width: number,
@@ -1763,6 +2009,16 @@ export function expandVolumetricSubparts(
     (p) => p.visible !== false && p.id === 'part_front_hair_cast_shadow'
   );
   const hasExplicitNose = parts.some((p) => p.visible !== false && p.role === 'nose');
+  const hasExplicitMultiEye = parts.some(
+    (p) =>
+      p.visible !== false &&
+      (p.role === 'eye_sclera_l' ||
+        p.role === 'eye_sclera_r' ||
+        p.role === 'eye_iris_l' ||
+        p.role === 'eye_iris_r' ||
+        p.role === 'eye_l_pupil' ||
+        p.role === 'eye_r_pupil')
+  );
 
   let hasFrontHalo = hasExplicitAhoge;
   const headPartRef = parts.find((p) => p.visible !== false && p.role === 'head_base');
@@ -1834,11 +2090,13 @@ export function expandVolumetricSubparts(
       expanded.push(...frontReplaced.get(part)!);
     } else if (part.role === 'back_hair' && !hasExplicitAnimalEars) {
       expanded.push(...splitBackHairCrownEars(part, width, height, lm, hasFrontHalo));
+    } else if (!hasExplicitNose && part.role === 'head_base') {
+      expanded.push(...splitHeadHumanEars(part, width, height, lm));
+      expanded.push(...synthesizeColorMatchedNoseParts(part, width, height, lm));
     } else if (part.role === 'head_base') {
       expanded.push(...splitHeadHumanEars(part, width, height, lm));
-      if (!hasExplicitNose) {
-        expanded.push(...synthesizeColorMatchedNoseParts(part, width, height, lm));
-      }
+    } else if (!hasExplicitMultiEye && (part.role === 'eye_l' || part.role === 'eye_r')) {
+      expanded.push(...splitSingleLayerEyeCommercial(part, width, height, part.role === 'eye_l', !hasExplicitEyeHL));
     } else if (!hasExplicitEyeHL && (part.role === 'eye_l' || part.role === 'eye_r')) {
       expanded.push(...splitEyeOuterHighlight(part, width, height, part.role === 'eye_l'));
     } else {

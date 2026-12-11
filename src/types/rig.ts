@@ -65,6 +65,7 @@ export interface RigParams {
   // Eyes & Face Expressions
   eyeLOpen: number; // 0 .. 1
   eyeROpen: number; // 0 .. 1
+  eyeSmile: number; // 0 .. 1 (SOP 01: ParamEyeLSmile / ParamEyeRSmile happy crescent ⌒)
   eyeBallX: number; // -1 .. 1
   eyeBallY: number; // -1 .. 1
   browY: number; // -1 .. 1 (-1 angry/tsun, 0 normal, +1 surprised)
@@ -145,6 +146,19 @@ export interface RigPart {
   hideOnToggleParams?: string[];
 }
 
+export interface HeadRigTuning {
+  /** Multiplier for horizontal face outline & midline turn amplitude (default 1.0, range 0.6..1.4). */
+  faceTurnGain?: number;
+  /** Multiplier for upward chin lift & jaw flattening on Look-Up AngleY > 0 (default 1.0, range 0.5..1.5). */
+  chinLiftGain?: number;
+  /** Multiplier for downward chin drop over neck on Look-Down AngleY < 0 (default 1.0, range 0.5..1.5). */
+  chinDropGain?: number;
+  /** Multiplier for 3D facial feature parallax relative to FaceOutlineXY (default 1.0, range 0.6..1.4). */
+  featureParallaxGain?: number;
+  /** Yaw angle threshold (degrees) where far-side hair retreats behind face contour (default 3°, range 1..25). */
+  sideHairFlipDeg?: number;
+}
+
 export interface AvatarModel {
   id: string;
   name: string;
@@ -156,6 +170,8 @@ export interface AvatarModel {
   createdWith: 'nano-banana-3' | 'local-smart' | 'preset';
   createdAt: number;
   modelNote?: string;
+  /** Per-model generalized Head 9-Axis tuning multipliers synced across WebGL stage, QA sheets & VTS .moc3 export. */
+  headTuning?: HeadRigTuning;
 }
 
 export type ExpressionId = 'normal' | 'tsun' | 'blush' | 'wink' | 'surprised' | 'sleepy';

@@ -23,6 +23,8 @@ export interface RigQaStats {
   maxLimbStrainPct: number;
   limbBoneCount: number;
   rigidWarpCount: number;
+  eyeSubWarpCount: number;
+  hasEyeSmileParams: boolean;
   toggleParams: string[];
 }
 
@@ -30,6 +32,10 @@ export interface RigQaReport {
   grid12: AuditImage;
   seamZoom: AuditImage;
   head4Angle: AuditImage;
+  eyesMouthZoom: AuditImage;
+  bald9Axis: AuditImage;
+  full9Axis: AuditImage;
+  diagExpr: AuditImage;
   stats: RigQaStats;
 }
 
@@ -204,7 +210,8 @@ function renderRigCell(
   dst: Uint8ClampedArray,
   fullW: number,
   offX: number,
-  offY: number
+  offY: number,
+  hideHair = false
 ) {
   const grids = rig.warps.map((w) => evalGeo(w.axes, w.frames, params));
   const canvasW = rig.width;
@@ -218,6 +225,9 @@ function renderRigCell(
   const padY = (outH - cropPxH * fitScale) * 0.5;
   const items = rig.meshes
     .map((m, mi) => {
+      if (hideHair && /(hair|twin_tail|ahoge|hairpin|headpiece|cast_shadow|bunny_ear|animal_ear)/i.test(m.id)) {
+        return { m, mi, op: 0, ord: 0, sx: new Float32Array(0), sy: new Float32Array(0) };
+      }
       const op = evalSc(m.axes, m.opacity, params, 1);
       const ord = m.drawOrder ? evalSc(m.axes, m.drawOrder, params, 100 + mi) : 100 + mi;
       const lp = evalGeo(m.axes, m.frames, params);
@@ -265,9 +275,19 @@ function renderRigCell(
             const w1 = ((x2 - (px + 0.5)) * (y0 - (py + 0.5)) - (y2 - (py + 0.5)) * (x0 - (px + 0.5))) * inv;
             const w2 = 1 - w0 - w1;
             if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
-            const tx = Math.max(0, Math.min(size - 1, Math.floor(w0 * u0 + w1 * u1 + w2 * u2)));
-            const ty = Math.max(0, Math.min(size - 1, Math.floor(w0 * v0 + w1 * v1 + w2 * v2)));
-            const a = page[(ty * size + tx) * 4 + 3] / 255;
+            const tu = Math.max(0, Math.min(size - 2, w0 * u0 + w1 * u1 + w2 * u2 - 0.5));
+            const tv = Math.max(0, Math.min(size - 2, w0 * v0 + w1 * v1 + w2 * v2 - 0.5));
+            const tx = tu | 0;
+            const ty = tv | 0;
+            const fx = tu - tx;
+            const fy = tv - ty;
+            const p00 = (ty * size + tx) * 4;
+            const p10 = p00 + 4;
+            const p01 = p00 + size * 4;
+            const p11 = p01 + 4;
+            const a0 = page[p00 + 3] * (1 - fx) + page[p10 + 3] * fx;
+            const a1 = page[p01 + 3] * (1 - fx) + page[p11 + 3] * fx;
+            const a = (a0 * (1 - fy) + a1 * fy) / 255;
             const pix = py * outW + px;
             if (a > buf[pix]) buf[pix] = a;
           }
@@ -303,22 +323,42 @@ function renderRigCell(
           const w1 = ((x2 - (px + 0.5)) * (y0 - (py + 0.5)) - (y2 - (py + 0.5)) * (x0 - (px + 0.5))) * inv;
           const w2 = 1 - w0 - w1;
           if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
-          const tx = Math.max(0, Math.min(size - 1, Math.floor(w0 * u0 + w1 * u1 + w2 * u2)));
-          const ty = Math.max(0, Math.min(size - 1, Math.floor(w0 * v0 + w1 * v1 + w2 * v2)));
-          const pi = (ty * size + tx) * 4;
-          let sa = (page[pi + 3] / 255) * it.op;
+          const tu = Math.max(0, Math.min(size - 2, w0 * u0 + w1 * u1 + w2 * u2 - 0.5));
+          const tv = Math.max(0, Math.min(size - 2, w0 * v0 + w1 * v1 + w2 * v2 - 0.5));
+          const tx = tu | 0;
+          const ty = tv | 0;
+          const fx = tu - tx;
+          const fy = tv - ty;
+          const p00 = (ty * size + tx) * 4;
+          const p10 = p00 + 4;
+          const p01 = p00 + size * 4;
+          const p11 = p01 + 4;
+          const cw00 = (1 - fx) * (1 - fy);
+          const cw10 = fx * (1 - fy);
+          const cw01 = (1 - fx) * fy;
+          const cw11 = fx * fy;
+          const aw00 = page[p00 + 3] * cw00;
+          const aw10 = page[p10 + 3] * cw10;
+          const aw01 = page[p01 + 3] * cw01;
+          const aw11 = page[p11 + 3] * cw11;
+          const aMix = aw00 + aw10 + aw01 + aw11;
+          let sa = (aMix / 255) * it.op;
           if (mask) sa *= mask[py * outW + px];
-          if (sa <= 0.004) continue;
+          if (sa <= 0.004 || aMix <= 1e-4) continue;
+          const invAw = 1 / aMix;
+          const sr = (page[p00] * aw00 + page[p10] * aw10 + page[p01] * aw01 + page[p11] * aw11) * invAw;
+          const sg = (page[p00 + 1] * aw00 + page[p10 + 1] * aw10 + page[p01 + 1] * aw01 + page[p11 + 1] * aw11) * invAw;
+          const sb = (page[p00 + 2] * aw00 + page[p10 + 2] * aw10 + page[p01 + 2] * aw01 + page[p11 + 2] * aw11) * invAw;
           const di = ((offY + py) * fullW + offX + px) * 4;
           if (isMul) {
-            dst[di] = Math.round(dst[di] * (1 - sa + (page[pi] / 255) * sa));
-            dst[di + 1] = Math.round(dst[di + 1] * (1 - sa + (page[pi + 1] / 255) * sa));
-            dst[di + 2] = Math.round(dst[di + 2] * (1 - sa + (page[pi + 2] / 255) * sa));
+            dst[di] = Math.round(dst[di] * (1 - sa + (sr / 255) * sa));
+            dst[di + 1] = Math.round(dst[di + 1] * (1 - sa + (sg / 255) * sa));
+            dst[di + 2] = Math.round(dst[di + 2] * (1 - sa + (sb / 255) * sa));
           } else {
             const invA = 1 - sa;
-            dst[di] = Math.round(page[pi] * sa + dst[di] * invA);
-            dst[di + 1] = Math.round(page[pi + 1] * sa + dst[di + 1] * invA);
-            dst[di + 2] = Math.round(page[pi + 2] * sa + dst[di + 2] * invA);
+            dst[di] = Math.round(sr * sa + dst[di] * invA);
+            dst[di + 1] = Math.round(sg * sa + dst[di] * invA);
+            dst[di + 2] = Math.round(sb * sa + dst[di + 2] * invA);
             dst[di + 3] = 255;
           }
         }
@@ -468,7 +508,10 @@ export function generateRigQaAudit(
   const layers = visibleLayers({ ...input, parts: expanded }, lm);
   const { tiles, size, pages: pageCount } = packAtlas(layers);
   const pages = Array.from({ length: pageCount }, (_, p) => drawAtlasPage(tiles, p, size, width));
-  const rig = buildRuntimeRig(width, height, lm, tiles, size, { maxYawDeg: input.maxYawDeg });
+  const rig = buildRuntimeRig(width, height, lm, tiles, size, {
+    maxYawDeg: input.maxYawDeg,
+    headTuning: input.headTuning,
+  });
 
   const shoulderY = lm.headPivot.y + Math.max(0.025, lm.faceRadius.ry * 0.45);
   const waistY = lm.bustCenter.y + Math.max(0.055, lm.bustCenter.h * 0.68);
@@ -496,10 +539,16 @@ export function generateRigQaAudit(
     y1: Math.min(1, lm.bustCenter.y + Math.max(0.28, lm.bustCenter.h * 2.75)),
   };
   const headCrop = {
-    x0: Math.max(0, lm.headCenter.x - Math.max(0.18, lm.faceRadius.rx * 2.65)),
-    x1: Math.min(1, lm.headCenter.x + Math.max(0.18, lm.faceRadius.rx * 2.65)),
-    y0: Math.max(0, lm.headCenter.y - Math.max(0.14, lm.faceRadius.ry * 2.25)),
-    y1: Math.min(1, lm.headPivot.y + Math.max(0.10, lm.faceRadius.ry * 1.65)),
+    x0: Math.max(0, lm.headCenter.x - Math.max(0.16, lm.faceRadius.rx * 2.55)),
+    x1: Math.min(1, lm.headCenter.x + Math.max(0.16, lm.faceRadius.rx * 2.55)),
+    y0: Math.max(0, lm.headCenter.y - Math.max(0.12, lm.faceRadius.ry * 2.15)),
+    y1: Math.min(1, lm.headPivot.y + Math.max(0.10, lm.faceRadius.ry * 1.85)),
+  };
+  const faceZoomCrop = {
+    x0: Math.max(0, lm.headCenter.x - lm.faceRadius.rx * 1.18),
+    x1: Math.min(1, lm.headCenter.x + lm.faceRadius.rx * 1.18),
+    y0: Math.max(0, lm.headCenter.y - lm.faceRadius.ry * 0.62),
+    y1: Math.min(1, lm.mouth.y + lm.faceRadius.ry * 0.54),
   };
 
   // 1) 12-Node Body XYZ Grid (3x4 = 780x1360, aspect-true portrait cells)
@@ -562,6 +611,74 @@ export function generateRigQaAudit(
     drawBadge(headRgba, hW, hh, i * hw + 8, 8, headCases[i].l, 1, [255, 255, 255]);
   }
 
+  // 4) SOP 01 & 02: 2.5x High-Zoom Eye Blink, Round Iris Half-Blink, Smile-Eye (⌒) & Mouth Seam Audit (1280x480)
+  const ew = 320, eh = 240, eW = ew * 4, eH = eh * 2;
+  const eyesMouthRgba = new Uint8ClampedArray(eW * eH * 4);
+  for (let i = 0; i < eyesMouthRgba.length; i += 4) {
+    eyesMouthRgba[i] = 242; eyesMouthRgba[i + 1] = 240; eyesMouthRgba[i + 2] = 248; eyesMouthRgba[i + 3] = 255;
+  }
+  const emCases: Array<[string, Record<string, number>]> = [
+    ['01 OPEN=1', { ...activeToggles, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamMouthOpenY: 0, ParamMouthForm: 0 }],
+    ['01 HALF=0.45', { ...activeToggles, ParamEyeLOpen: 0.45, ParamEyeROpen: 0.45, ParamMouthOpenY: 0, ParamMouthForm: 0 }],
+    ['01 CALM CLOSE=0', { ...activeToggles, ParamEyeLOpen: 0, ParamEyeROpen: 0, ParamEyeLSmile: 0, ParamEyeRSmile: 0, ParamMouthOpenY: 0 }],
+    ['01 OPEN SMILE=1', { ...activeToggles, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamEyeLSmile: 1, ParamEyeRSmile: 1, ParamMouthOpenY: 0, ParamMouthForm: 1 }],
+    ['01 SMILE CLOSE=1', { ...activeToggles, ParamEyeLOpen: 0, ParamEyeROpen: 0, ParamEyeLSmile: 1, ParamEyeRSmile: 1, ParamMouthOpenY: 0, ParamMouthForm: 1 }],
+    ['02 MOUTH SMILE', { ...activeToggles, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamEyeLSmile: 0.7, ParamEyeRSmile: 0.7, ParamMouthOpenY: 1, ParamMouthForm: 1 }],
+    ['02 MOUTH FORM -1', { ...activeToggles, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamMouthOpenY: 0.75, ParamMouthForm: -1 }],
+    ['01+02 WINK+TALK', { ...activeToggles, ParamEyeLOpen: 1, ParamEyeROpen: 0, ParamEyeRSmile: 1, ParamMouthOpenY: 0.85, ParamMouthForm: 0.6 }],
+  ];
+  for (let idx = 0; idx < emCases.length; idx++) {
+    const r = Math.floor(idx / 4), c = idx % 4;
+    renderRigCell(rig, pages, size, emCases[idx][1], ew, eh, faceZoomCrop, eyesMouthRgba, eW, c * ew, r * eh, false);
+    fillRect(eyesMouthRgba, eW, eH, c * ew, r * eh, ew, 1, 180, 175, 198, 1);
+    fillRect(eyesMouthRgba, eW, eH, c * ew, r * eh, 1, eh, 180, 175, 198, 1);
+    drawBadge(eyesMouthRgba, eW, eH, c * ew + 6, r * eh + 6, emCases[idx][0], 1, [255, 228, 130]);
+  }
+
+  // 5) SOP 03 & 04: Bald Head 9-Axis 3x3 Matrix (`光头九轴`: Hair Hidden, Collar Stationary Reference, 840x840)
+  const nw = 280, nh = 280, nW = nw * 3, nH = nh * 3;
+  const bald9Rgba = new Uint8ClampedArray(nW * nH * 4);
+  const full9Rgba = new Uint8ClampedArray(nW * nH * 4);
+  for (let i = 0; i < bald9Rgba.length; i += 4) {
+    bald9Rgba[i] = 242; bald9Rgba[i + 1] = 240; bald9Rgba[i + 2] = 248; bald9Rgba[i + 3] = 255;
+    full9Rgba[i] = 242; full9Rgba[i + 1] = 240; full9Rgba[i + 2] = 248; full9Rgba[i + 3] = 255;
+  }
+  const hXs = [-30, 0, 30];
+  const hYs = [30, 0, -30];
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      const p9 = { ...activeToggles, ParamAngleX: hXs[c], ParamAngleY: hYs[r] };
+      renderRigCell(rig, pages, size, p9, nw, nh, headCrop, bald9Rgba, nW, c * nw, r * nh, true);
+      renderRigCell(rig, pages, size, p9, nw, nh, headCrop, full9Rgba, nW, c * nw, r * nh, false);
+      const badge = `X=${hXs[c] >= 0 ? '+' : ''}${hXs[c]} Y=${hYs[r] >= 0 ? '+' : ''}${hYs[r]}`;
+      const col: [number, number, number] = hXs[c] !== 0 && hYs[r] !== 0 ? [255, 224, 125] : [255, 255, 255];
+      fillRect(bald9Rgba, nW, nH, c * nw, r * nh, nw, 1, 180, 175, 198, 1);
+      fillRect(bald9Rgba, nW, nH, c * nw, r * nh, 1, nh, 180, 175, 198, 1);
+      drawBadge(bald9Rgba, nW, nH, c * nw + 6, r * nh + 6, badge, 1, col);
+      fillRect(full9Rgba, nW, nH, c * nw, r * nh, nw, 1, 180, 175, 198, 1);
+      fillRect(full9Rgba, nW, nH, c * nw, r * nh, 1, nh, 180, 175, 198, 1);
+      drawBadge(full9Rgba, nW, nH, c * nw + 6, r * nh + 6, badge, 1, col);
+    }
+  }
+
+  // 6) SOP 07 Final Acceptance: 4 Diagonal Corners + Simultaneous Blink / Smile-Eye / Gaze / Mouth Open (1200x300)
+  const dw = 300, dh = 300, dW = dw * 4;
+  const diagRgba = new Uint8ClampedArray(dW * dh * 4);
+  for (let i = 0; i < diagRgba.length; i += 4) {
+    diagRgba[i] = 242; diagRgba[i + 1] = 240; diagRgba[i + 2] = 248; diagRgba[i + 3] = 255;
+  }
+  const diagCases: Array<[string, Record<string, number>]> = [
+    ['LU SMILE+OPEN', { ...activeToggles, ParamAngleX: -30, ParamAngleY: 30, ParamEyeLOpen: 0, ParamEyeROpen: 0, ParamEyeLSmile: 1, ParamEyeRSmile: 1, ParamMouthOpenY: 1, ParamMouthForm: 1 }],
+    ['RU CALM CLOSE', { ...activeToggles, ParamAngleX: 30, ParamAngleY: 30, ParamEyeLOpen: 0, ParamEyeROpen: 0, ParamEyeLSmile: 0, ParamEyeRSmile: 0, ParamMouthOpenY: 0 }],
+    ['LD HALF+GAZE', { ...activeToggles, ParamAngleX: -30, ParamAngleY: -30, ParamEyeLOpen: 0.45, ParamEyeROpen: 0.45, ParamEyeBallX: -0.8, ParamEyeBallY: -0.6, ParamMouthOpenY: 0.7, ParamMouthForm: -0.8 }],
+    ['RD WINK+SMILE', { ...activeToggles, ParamAngleX: 30, ParamAngleY: -30, ParamEyeLOpen: 0, ParamEyeLSmile: 1, ParamEyeROpen: 1, ParamEyeRSmile: 0.6, ParamMouthOpenY: 0.85, ParamMouthForm: 1 }],
+  ];
+  for (let i = 0; i < diagCases.length; i++) {
+    renderRigCell(rig, pages, size, diagCases[i][1], dw, dh, headCrop, diagRgba, dW, i * dw, 0, false);
+    fillRect(diagRgba, dW, dh, i * dw, 0, 1, dh, 175, 170, 195, 1);
+    drawBadge(diagRgba, dW, dh, i * dw + 6, 6, diagCases[i][0], 1, [255, 224, 125]);
+  }
+
   const bodyYParam = rig.parameters.find((p) => p.id === 'ParamBodyAngleY');
   const toggleParams = Array.from(
     new Set(layers.map((l) => l.part.toggleParam).filter((s): s is string => Boolean(s)))
@@ -571,6 +688,10 @@ export function generateRigQaAudit(
     grid12: { width: gW, height: gH, rgba: gridRgba },
     seamZoom: { width: zW, height: zh, rgba: seamRgba },
     head4Angle: { width: hW, height: hh, rgba: headRgba },
+    eyesMouthZoom: { width: eW, height: eH, rgba: eyesMouthRgba },
+    bald9Axis: { width: nW, height: nH, rgba: bald9Rgba },
+    full9Axis: { width: nW, height: nH, rgba: full9Rgba },
+    diagExpr: { width: dW, height: dh, rgba: diagRgba },
     stats: {
       layerCount: layers.length,
       warpCount: rig.warps.length,
@@ -582,6 +703,10 @@ export function generateRigQaAudit(
       maxLimbStrainPct,
       limbBoneCount: rig.warps.filter((w) => /^Warp(ArmUpper|ArmForearm|Hand|Leg)(L|R)$/.test(w.id)).length,
       rigidWarpCount: rig.warps.filter((w) => w.id.startsWith('WarpBodyRigid')).length,
+      eyeSubWarpCount: rig.warps.filter((w) => /^WarpEye(L|R)(Inner|Mid|Outer)$/.test(w.id)).length,
+      hasEyeSmileParams:
+        rig.parameters.some((p) => p.id === 'ParamEyeLSmile') &&
+        rig.parameters.some((p) => p.id === 'ParamEyeRSmile'),
       toggleParams,
     },
   };

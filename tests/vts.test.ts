@@ -8,7 +8,7 @@ import { PNG } from 'pngjs';
 import { convertRigToCubismPackage } from '../scripts/layers-to-cubism.js';
 import type { CubismPartSource } from '../src/utils/cubismBuilder.js';
 import { normalizeLandmarks } from '../src/utils/rigArchive.js';
-import { packAtlas, visibleLayers } from '../src/utils/vts/atlas.js';
+import { drawAtlasPage, packAtlas, visibleLayers } from '../src/utils/vts/atlas.js';
 import { writeMoc3 } from '../src/utils/vts/moc3.js';
 import { buildVtsPackage } from '../src/utils/vts/package.js';
 import { defringePartRgba, repairDecomposedParts } from '../src/utils/vts/repair.js';
@@ -376,16 +376,18 @@ test('continuous ±45° rig creates independent WarpEyeL, WarpEyeR, WarpMouth wi
 
   const warpEyeLIdx = rig.warps.findIndex((w) => w.id === 'WarpEyeL');
   const warpEyeRIdx = rig.warps.findIndex((w) => w.id === 'WarpEyeR');
+  const warpBrowLIdx = rig.warps.findIndex((w) => w.id === 'WarpBrowL');
+  const warpBrowRIdx = rig.warps.findIndex((w) => w.id === 'WarpBrowR');
   const warpMouthIdx = rig.warps.findIndex((w) => w.id === 'WarpMouth');
-  assert.ok(warpEyeLIdx >= 0 && warpEyeRIdx >= 0 && warpMouthIdx >= 0);
+  assert.ok(warpEyeLIdx >= 0 && warpEyeRIdx >= 0 && warpBrowLIdx >= 0 && warpBrowRIdx >= 0 && warpMouthIdx >= 0);
 
-  // Verify independent warp parenting for eyes, closed lids, brows, and mouth
+  // Verify independent warp parenting for eyes, closed lids, dedicated brow warps (SOP 04), and mouth
   assert.equal(rig.meshes.find((m) => m.id.includes('_eye_l'))!.parent, warpEyeLIdx);
   assert.equal(rig.meshes.find((m) => m.id.includes('_eye_r'))!.parent, warpEyeRIdx);
   assert.equal(rig.meshes.find((m) => m.id.includes('_eye_closedR'))!.parent, warpEyeLIdx);
   assert.equal(rig.meshes.find((m) => m.id.includes('_eye_closedL'))!.parent, warpEyeRIdx);
-  assert.equal(rig.meshes.find((m) => m.id.includes('_eyebrowsR'))!.parent, warpEyeLIdx);
-  assert.equal(rig.meshes.find((m) => m.id.includes('_eyebrowsL'))!.parent, warpEyeRIdx);
+  assert.equal(rig.meshes.find((m) => m.id.includes('_eyebrowsR'))!.parent, warpBrowLIdx);
+  assert.equal(rig.meshes.find((m) => m.id.includes('_eyebrowsL'))!.parent, warpBrowRIdx);
   assert.equal(rig.meshes.find((m) => m.id.includes('_mouth'))!.parent, warpMouthIdx);
 
   // Verify WarpEyeL, WarpEyeR, WarpMouth are strictly affine (constant step dx/dy, monotonic, non-folded) at all poses
@@ -1030,5 +1032,250 @@ test('FK skeletal limb & ribcage hierarchy keeps all 8 limb bones 100% rigid (<0
   assert.ok(
     report.stats.maxLimbStrainPct < 0.05,
     `Expected 100% rigid Euclidean limb bones (<0.05% edge strain), got ${report.stats.maxLimbStrainPct}%`
+  );
+});
+
+test('SOP 01-02: eyeballs never vertically squash on blink, eyelid/lip strokes preserve 100% thickness, smile-eye arches upward, and atlas bleeds straight-alpha RGB borders', () => {
+  const width = 200;
+  const height = 240;
+  const lm = normalizeLandmarks({
+    headCenter: { x: 0.5, y: 0.35 },
+    headPivot: { x: 0.5, y: 0.52 },
+    faceRadius: { rx: 0.16, ry: 0.15 },
+    leftEye: { x: 0.42, y: 0.35, w: 0.09, h: 0.06 },
+    rightEye: { x: 0.58, y: 0.35, w: 0.09, h: 0.06 },
+    mouth: { x: 0.5, y: 0.44, w: 0.07, h: 0.03 },
+  });
+  const rect = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * width + x) * 4;
+        rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+      }
+    }
+    return rgba;
+  };
+
+  const parts: CubismPartSource[] = [
+    { id: 'face', name: '脸', role: 'head_base', zIndex: 10, rgba: rect(68, 52, 132, 122, 253, 236, 228), followHead: 1 },
+    { id: 'scl_l', name: '左眼白', role: 'eye_sclera_l', zIndex: 20, rgba: rect(75, 78, 93, 90, 250, 248, 250), followHead: 1 },
+    { id: 'iris_l', name: '左虹膜', role: 'eye_iris_l', zIndex: 21, rgba: rect(78, 79, 90, 89, 210, 65, 95), followHead: 1 },
+    { id: 'lash_l', name: '左睫毛', role: 'eye_lash_l', zIndex: 22, rgba: rect(74, 76, 94, 80, 42, 30, 38), followHead: 1 },
+    { id: 'hl_l', name: '左外高光', role: 'eye_highlight_outer_l', zIndex: 23, rgba: rect(80, 78, 84, 82, 255, 255, 255), followHead: 1 },
+    { id: 'lash_r', name: '右睫毛', role: 'eye_lash_r', zIndex: 24, rgba: rect(106, 76, 126, 80, 42, 30, 38), followHead: 1 },
+    { id: 'cav', name: '口腔', role: 'mouth_cavity', zIndex: 30, rgba: rect(93, 102, 107, 110, 145, 55, 70), followHead: 1 },
+    { id: 'lip_u', name: '上唇', role: 'mouth_lip_upper', zIndex: 31, rgba: rect(92, 101, 108, 104, 175, 85, 95), followHead: 1 },
+    { id: 'lip_d', name: '下唇', role: 'mouth_lip_lower', zIndex: 32, rgba: rect(93, 107, 107, 110, 215, 125, 132), followHead: 1 },
+  ];
+
+  const layers = visibleLayers({ name: 'SopEyeMouth', width, height, landmarks: lm, parts }, lm);
+  const { tiles, size } = packAtlas(layers);
+  const atlasPage = drawAtlasPage(tiles, 0, size, width);
+
+  // 1) Verify 3px straight-alpha RGB bleeding into alpha===0 border texels around lip_u tile (eliminates dotted dark halo!)
+  const lipTile = tiles.find((t) => t.layer.part.role === 'mouth_lip_upper')!;
+  const borderIdx = ((lipTile.y - 1) * size + (lipTile.x + 2)) * 4;
+  assert.equal(atlasPage[borderIdx + 3], 0, 'Bleed border texel must remain strictly alpha === 0');
+  assert.ok(
+    atlasPage[borderIdx] > 140 && atlasPage[borderIdx + 1] > 60,
+    `Expected straight-alpha RGB bled into transparent border texel, got rgba(${atlasPage[borderIdx]},${atlasPage[borderIdx + 1]},${atlasPage[borderIdx + 2]},${atlasPage[borderIdx + 3]})`
+  );
+
+  const rig = buildRuntimeRig(width, height, lm, tiles, size);
+  assert.ok(rig.parameters.some((p) => p.id === 'ParamEyeLSmile'), 'Expected ParamEyeLSmile');
+  assert.ok(rig.parameters.some((p) => p.id === 'ParamEyeRSmile'), 'Expected ParamEyeRSmile');
+
+  // 2) Verify eyeball (`eye_iris_l`) keeps exact vertical span (0% compression!) between Open=1 and Blink=0.1
+  const irisMesh = rig.meshes.find((m) => m.id.includes('eye_iris_l'))!;
+  const openIdx = irisMesh.axes[0].keys.indexOf(1);
+  const halfIdx = irisMesh.axes[0].keys.indexOf(0.55);
+  const spanY = (frame: Float32Array) => {
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 1; i < frame.length; i += 2) {
+      if (frame[i] < minY) minY = frame[i];
+      if (frame[i] > maxY) maxY = frame[i];
+    }
+    return maxY - minY;
+  };
+  const irisSpanOpen = spanY(irisMesh.frames[openIdx]);
+  const irisSpanHalf = spanY(irisMesh.frames[halfIdx]);
+  assert.ok(
+    Math.abs(irisSpanHalf - irisSpanOpen) < 1e-6,
+    `Eyeball must NEVER compress vertically on blink: openSpan=${irisSpanOpen}, halfSpan=${irisSpanHalf}`
+  );
+
+  // 3) Verify upper eyelash preserves stroke thickness on close and arches HIGHER (smaller Y) on smile=1 (⌒) vs smile=0 (︶)
+  const lashMesh = rig.meshes.find((m) => m.id.includes('eye_lash_l'))!;
+  // axes on lash_l: [ParamEyeROpen (5 keys), ParamEyeRSmile (2 keys)] -> calmClose = idx 0, calmOpen = idx 4, smileClose = idx 5
+  const lashCalmClose = lashMesh.frames[0];
+  const lashCalmOpen = lashMesh.frames[4];
+  const lashSmileClose = lashMesh.frames[5];
+  // Measure vertical stroke thickness at center X (minY..maxY among vertices near center X = 84/200 = 0.42)
+  const centerThicknessY = (frame: Float32Array) => {
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < frame.length; i += 2) {
+      if (Math.abs(frame[i] - 0.42) < 0.012) {
+        if (frame[i + 1] < minY) minY = frame[i + 1];
+        if (frame[i + 1] > maxY) maxY = frame[i + 1];
+      }
+    }
+    return { h: maxY - minY, midY: (minY + maxY) * 0.5 };
+  };
+  const openStroke = centerThicknessY(lashCalmOpen);
+  const calmCloseStroke = centerThicknessY(lashCalmClose);
+  const smileCloseStroke = centerThicknessY(lashSmileClose);
+  assert.ok(
+    Math.abs(calmCloseStroke.h - openStroke.h) < 5e-4,
+    `Upper eyelash stroke must not thin/compress on close: open=${openStroke.h}, close=${calmCloseStroke.h}`
+  );
+  assert.ok(
+    smileCloseStroke.midY < calmCloseStroke.midY - 0.008,
+    'Smile-eye close (⌒) center must arch significantly above calm close (︶)'
+  );
+
+  // 4) Verify upper lip line (`mouth_lip_upper`) preserves 100% vertical stroke thickness when closed (`MouthOpenY=0`)
+  const lipMesh = rig.meshes.find((m) => m.id.includes('mouth_lip_upper'))!;
+  // axes: [ParamMouthOpenY (5 keys), ParamMouthForm (3 keys)], neutral form = key index 1 -> frameOffset = 5 * 1
+  const lipClosedFrame = lipMesh.frames[5];
+  const lipOpenFrame = lipMesh.frames[5 + 4];
+  assert.ok(
+    Math.abs(spanY(lipClosedFrame) - spanY(lipOpenFrame)) < 0.004,
+    `Upper lip stroke must preserve thickness when closed (no sub-pixel squash): closed=${spanY(lipClosedFrame)}, open=${spanY(lipOpenFrame)}`
+  );
+});
+
+test('SOP 03-07: FaceOutlineXY pitch, 3-layer eyeball warps, independent brows, per-strand bangs, dual hairpin split, and far side-hair DrawOrder retreat', () => {
+  const width = 200;
+  const height = 260;
+  const lm = normalizeLandmarks({
+    headCenter: { x: 0.5, y: 0.30 },
+    headPivot: { x: 0.5, y: 0.44 },
+    faceRadius: { rx: 0.14, ry: 0.12 },
+    leftEye: { x: 0.43, y: 0.30, w: 0.07, h: 0.05 },
+    rightEye: { x: 0.57, y: 0.30, w: 0.07, h: 0.05 },
+    mouth: { x: 0.5, y: 0.38, w: 0.05, h: 0.025 },
+    bustCenter: { x: 0.5, y: 0.58, w: 0.24, h: 0.16 },
+  });
+  const ellipse = (cx: number, cy: number, rx: number, ry: number, r: number, g: number, b: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1) {
+          const i = (y * width + x) * 4;
+          rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+        }
+      }
+    }
+    return rgba;
+  };
+  const dualPin = new Uint8ClampedArray(width * height * 4);
+  for (let y = 66; y < 74; y++) {
+    for (let x = 68; x < 78; x++) {
+      const i = (y * width + x) * 4;
+      dualPin[i] = 140; dualPin[i + 1] = 60; dualPin[i + 2] = 160; dualPin[i + 3] = 255;
+    }
+    for (let x = 122; x < 132; x++) {
+      const i = (y * width + x) * 4;
+      dualPin[i] = 140; dualPin[i + 1] = 60; dualPin[i + 2] = 160; dualPin[i + 3] = 255;
+    }
+  }
+  const browsRgba = new Uint8ClampedArray(width * height * 4);
+  for (let y = 64; y < 67; y++) {
+    for (let x = 78; x < 92; x++) { const i = (y * width + x) * 4; browsRgba[i] = 80; browsRgba[i + 3] = 255; }
+    for (let x = 108; x < 122; x++) { const i = (y * width + x) * 4; browsRgba[i] = 80; browsRgba[i + 3] = 255; }
+  }
+
+  const parts: CubismPartSource[] = [
+    { id: 'back_long', name: '长后发', role: 'back_hair', zIndex: 10, rgba: ellipse(100, 145, 42, 95, 240, 180, 210), followHead: 0.9 },
+    { id: 'body', name: '身体', role: 'body_base', zIndex: 20, rgba: ellipse(100, 165, 30, 55, 250, 230, 222), followHead: 0 },
+    { id: 'face', name: '脸底', role: 'head_base', zIndex: 40, rgba: ellipse(100, 78, 28, 31, 254, 236, 228), followHead: 1 },
+    { id: 'scl_l', name: '左眼白', role: 'eye_sclera_l', zIndex: 48, rgba: ellipse(86, 78, 7, 5, 252, 250, 252), followHead: 1 },
+    { id: 'iris_l', name: '左虹膜', role: 'eye_iris_l', zIndex: 50, rgba: ellipse(86, 78, 5, 5, 200, 60, 90), followHead: 1 },
+    { id: 'hl_l', name: '左高光', role: 'eye_highlight_outer_l', zIndex: 53, rgba: ellipse(84, 76, 2, 2, 255, 255, 255), followHead: 1 },
+    { id: 'scl_r', name: '右眼白', role: 'eye_sclera_r', zIndex: 49, rgba: ellipse(114, 78, 7, 5, 252, 250, 252), followHead: 1 },
+    { id: 'iris_r', name: '右虹膜', role: 'eye_iris_r', zIndex: 51, rgba: ellipse(114, 78, 5, 5, 220, 175, 55), followHead: 1 },
+    { id: 'hl_r', name: '右高光', role: 'eye_highlight_outer_r', zIndex: 54, rgba: ellipse(112, 76, 2, 2, 255, 255, 255), followHead: 1 },
+    { id: 'brows', name: '眉毛', role: 'eyebrows', zIndex: 55, rgba: browsRgba, followHead: 1 },
+    { id: 'side_l', name: '左侧发', role: 'side_hair_l', zIndex: 66, rgba: ellipse(70, 95, 8, 36, 245, 185, 214), followHead: 1 },
+    { id: 'side_r', name: '右侧发', role: 'side_hair_r', zIndex: 67, rgba: ellipse(130, 95, 8, 36, 245, 185, 214), followHead: 1 },
+    { id: 'bang1', name: '刘海左束', role: 'front_hair', zIndex: 70, rgba: ellipse(90, 62, 12, 18, 248, 190, 218), followHead: 1 },
+    { id: 'bang2', name: '刘海右束', role: 'front_hair', zIndex: 71, rgba: ellipse(110, 62, 12, 18, 248, 190, 218), followHead: 1 },
+    { id: 'pins', name: '双侧发夹', role: 'hairpin', zIndex: 74, rgba: dualPin, followHead: 1 },
+  ];
+
+  // Dual-side hairpin on one layer must automatically split into 2 independent L/R layers
+  const layers = visibleLayers({ name: 'Sop9Axis', width, height, landmarks: lm, parts }, lm);
+  assert.equal(layers.filter((l) => l.part.role === 'hairpin').length, 2, 'Expected dual-side hairpin to split into L & R');
+
+  const report = generateRigQaAudit({
+    name: 'Sop9Axis',
+    width,
+    height,
+    landmarks: lm,
+    parts,
+    headTuning: { faceTurnGain: 1.15, chinLiftGain: 1.1, chinDropGain: 1.05, sideHairFlipDeg: 3 },
+  });
+  assert.equal(report.stats.eyeSubWarpCount, 6, 'Expected 6 sibling 3-tier eyeball warps (WarpEyeL/R Inner/Mid/Outer)');
+  assert.equal(report.stats.hasEyeSmileParams, true);
+  assert.equal(report.stats.flippedTriangles, 0);
+  assert.equal(report.eyesMouthZoom.rgba.length, report.eyesMouthZoom.width * report.eyesMouthZoom.height * 4);
+  assert.equal(report.bald9Axis.rgba.length, report.bald9Axis.width * report.bald9Axis.height * 4);
+  assert.equal(report.full9Axis.rgba.length, report.full9Axis.width * report.full9Axis.height * 4);
+  assert.equal(report.diagExpr.rgba.length, report.diagExpr.width * report.diagExpr.height * 4);
+
+  const { tiles, size } = packAtlas(layers);
+  const rig = buildRuntimeRig(width, height, lm, tiles, size, { headTuning: { sideHairFlipDeg: 3 } });
+  const warpIds = new Set(rig.warps.map((w) => w.id));
+  for (const expected of [
+    'WarpDepthHead',
+    'WarpEyeL', 'WarpEyeLInner', 'WarpEyeLMid', 'WarpEyeLOuter',
+    'WarpEyeR', 'WarpEyeRInner', 'WarpEyeRMid', 'WarpEyeROuter',
+    'WarpBrowL', 'WarpBrowR',
+    'WarpBangsStrand0', 'WarpBangsStrand1',
+    'WarpBackHairLong0',
+  ]) {
+    assert.ok(warpIds.has(expected), `Missing SOP warp: ${expected}`);
+  }
+
+  // Verify FaceOutlineXY (`WarpDepthHead`) lifts chin UP on Look-Up (AngleY=+30) & drops chin DOWN on Look-Down (AngleY=-30)
+  // without vertical conehead stretching!
+  const faceWarp = rig.warps.find((w) => w.id === 'WarpDepthHead')!;
+  const nColsX = faceWarp.axes[0].keys.length;
+  const midXIdx = faceWarp.axes[0].keys.indexOf(0);
+  const frameRest = faceWarp.frames[1 * nColsX + midXIdx]; // AngleY = 0
+  const frameDown = faceWarp.frames[0 * nColsX + midXIdx]; // AngleY = -30
+  const frameUp = faceWarp.frames[2 * nColsX + midXIdx];   // AngleY = +30
+  const sampleChinY = (g: Float32Array) => {
+    const col = Math.round(0.5 * faceWarp.columns);
+    const row = Math.round(0.41 * faceWarp.rows);
+    return g[(row * (faceWarp.columns + 1) + col) * 2 + 1];
+  };
+  const sampleCrownY = (g: Float32Array) => {
+    const col = Math.round(0.5 * faceWarp.columns);
+    const row = Math.round(0.19 * faceWarp.rows);
+    return g[(row * (faceWarp.columns + 1) + col) * 2 + 1];
+  };
+  assert.ok(sampleChinY(frameUp) < sampleChinY(frameRest) - 0.015, 'Look-Up (AngleY=+30) must lift chin higher (smaller Y)');
+  assert.ok(sampleChinY(frameDown) > sampleChinY(frameRest) + 0.015, 'Look-Down (AngleY=-30) must drop chin lower over collar');
+  const restHeadSpan = sampleChinY(frameRest) - sampleCrownY(frameRest);
+  const downHeadSpan = sampleChinY(frameDown) - sampleCrownY(frameDown);
+  assert.ok(
+    Math.abs(downHeadSpan - restHeadSpan) / restHeadSpan < 0.08,
+    `Look-Down must preserve spherical skull height without conehead elongation: rest=${restHeadSpan}, down=${downHeadSpan}`
+  );
+
+  // Verify far-side `side_hair_l` dynamically retreats behind `head_base` when turning viewer-left (`AngleX = -30`)
+  const headBaseIdx = rig.meshes.findIndex((m) => m.id.includes('head_base'));
+  const sideLMesh = rig.meshes.find((m) => m.id.includes('side_hair_l'))!;
+  assert.ok(sideLMesh.drawOrder, 'Expected dynamic drawOrder on side_hair_l');
+  assert.ok(
+    sideLMesh.drawOrder[0] < 100 + headBaseIdx,
+    `Expected side_hair_l at AngleX=-30 (${sideLMesh.drawOrder[0]}) to retreat behind head_base (${100 + headBaseIdx})`
+  );
+  const centerOrderIdx = sideLMesh.axes[0].keys.indexOf(0);
+  assert.ok(
+    sideLMesh.drawOrder[centerOrderIdx] > 100 + headBaseIdx,
+    'Expected side_hair_l at AngleX=0 to stay in front of head_base'
   );
 });

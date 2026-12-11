@@ -38,8 +38,16 @@ export const RigQaModal: React.FC<RigQaModalProps> = ({
 }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'seam' | 'grid12' | 'head4'>('seam');
-  const [urls, setUrls] = useState<{ grid12: string; seamZoom: string; head4Angle: string } | null>(null);
+  type QaTabId = 'eyesMouth' | 'bald9' | 'full9' | 'diagExpr' | 'seam' | 'grid12';
+  const [tab, setTab] = useState<QaTabId>('full9');
+  const [urls, setUrls] = useState<{
+    eyesMouth: string;
+    bald9: string;
+    full9: string;
+    diagExpr: string;
+    seamZoom: string;
+    grid12: string;
+  } | null>(null);
   const [stats, setStats] = useState<RigQaStats | null>(null);
 
   useEffect(() => {
@@ -58,9 +66,12 @@ export const RigQaModal: React.FC<RigQaModalProps> = ({
         const report = generateRigQaAudit(cubismInput, activeToggles);
         if (cancelled) return;
         setUrls({
-          grid12: auditImageToDataUrl(report.grid12),
+          eyesMouth: auditImageToDataUrl(report.eyesMouthZoom),
+          bald9: auditImageToDataUrl(report.bald9Axis),
+          full9: auditImageToDataUrl(report.full9Axis),
+          diagExpr: auditImageToDataUrl(report.diagExpr),
           seamZoom: auditImageToDataUrl(report.seamZoom),
-          head4Angle: auditImageToDataUrl(report.head4Angle),
+          grid12: auditImageToDataUrl(report.grid12),
         });
         setStats(report.stats);
       } catch (err: any) {
@@ -79,14 +90,28 @@ export const RigQaModal: React.FC<RigQaModalProps> = ({
   if (!open) return null;
 
   const safeName = model.name.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '_') || 'prismrig';
+  const tabMeta: Record<QaTabId, { label: string; file: string }> = {
+    eyesMouth: { label: '01-02 眼口笑眼特写', file: `${safeName}_step01_02_eyes_mouth.png` },
+    bald9: { label: '03-04 光头九轴 3×3', file: `${safeName}_step03_04_bald_9axis.png` },
+    full9: { label: '05-07 完整九轴 3×3', file: `${safeName}_step05_07_full_9axis.png` },
+    diagExpr: { label: '07 斜向+表情联调', file: `${safeName}_step07_diag_expr.png` },
+    seam: { label: '胸腰四肢特写', file: `${safeName}_body_seam_zoom.png` },
+    grid12: { label: '身体 XYZ 12节点', file: `${safeName}_body_xyz_12nodes.png` },
+  };
   const currentUrl =
-    urls && (tab === 'seam' ? urls.seamZoom : tab === 'grid12' ? urls.grid12 : urls.head4Angle);
-  const currentFile =
-    tab === 'seam'
-      ? `${safeName}_body_seam_zoom.png`
-      : tab === 'grid12'
-      ? `${safeName}_body_xyz_12nodes.png`
-      : `${safeName}_head_4angle.png`;
+    urls &&
+    (tab === 'eyesMouth'
+      ? urls.eyesMouth
+      : tab === 'bald9'
+        ? urls.bald9
+        : tab === 'full9'
+          ? urls.full9
+          : tab === 'diagExpr'
+            ? urls.diagExpr
+            : tab === 'seam'
+              ? urls.seamZoom
+              : urls.grid12);
+  const currentFile = tabMeta[tab].file;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#1A1917]/55 backdrop-blur-xs flex items-center justify-center p-4">
@@ -99,7 +124,7 @@ export const RigQaModal: React.FC<RigQaModalProps> = ({
                 Live2D 实机引擎质检 · {model.name}
               </h2>
               <p className="text-[11px] text-[#7A746C]">
-                直接编译真实 `.moc3` RuntimeRig 渲染 12 节点三轴压力图、胸腰接缝特写与头部四视角
+                直接编译真实 `.moc3` RuntimeRig，按建模师七步 SOP 逐级验收眼口笑眼特写、光头九轴、完整九轴、斜向联调与全身刚体骨
               </p>
             </div>
           </div>
@@ -143,8 +168,13 @@ export const RigQaModal: React.FC<RigQaModalProps> = ({
                 BodyY: [{stats.bodyYKeys.join(', ')}]
               </span>
               <span className="rounded-full bg-white border border-[#E2DDD3] px-2.5 py-0.5 text-[#3B3834]">
-                {stats.layerCount} 图层 · 四肢刚体骨 {stats.limbBoneCount} · 刚体饰品锁 {stats.rigidWarpCount}
+                {stats.layerCount} 图层 · 眼球三层Warp {stats.eyeSubWarpCount} · 四肢刚体骨 {stats.limbBoneCount}
               </span>
+              {stats.hasEyeSmileParams && (
+                <span className="rounded-full bg-[#DCFCE7] text-[#15803D] px-2.5 py-0.5 font-semibold">
+                  笑眼 ⌒ &amp; 零压缩遮罩已启用
+                </span>
+              )}
               {stats.toggleParams.length > 0 && (
                 <span className="rounded-full bg-[#EEF2FD] text-[#254EDB] px-2.5 py-0.5 font-medium">
                   {stats.toggleParams.length} 组 VTS 按键开关
@@ -152,23 +182,19 @@ export const RigQaModal: React.FC<RigQaModalProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              {[
-                { id: 'seam' as const, label: '胸腰接缝特写 (4组)' },
-                { id: 'grid12' as const, label: '身体 XYZ 12节点' },
-                { id: 'head4' as const, label: '头部四视角' },
-              ].map((t) => (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['eyesMouth', 'bald9', 'full9', 'diagExpr', 'seam', 'grid12'] as QaTabId[]).map((id) => (
                 <button
-                  key={t.id}
+                  key={id}
                   type="button"
-                  onClick={() => setTab(t.id)}
+                  onClick={() => setTab(id)}
                   className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                    tab === t.id
+                    tab === id
                       ? 'bg-[#254EDB] text-white shadow-xs'
                       : 'bg-white border border-[#DDD7CB] text-[#4C4843] hover:border-[#254EDB]/50'
                   }`}
                 >
-                  {t.label}
+                  {tabMeta[id].label}
                 </button>
               ))}
             </div>

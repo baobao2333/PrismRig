@@ -195,7 +195,10 @@ export async function buildVtsPackage(input: CubismPackageInput, encodePng: Enco
   const expandedParts = expandVolumetricSubparts(repairedParts, width, height, lm);
   const layers = visibleLayers({ ...input, parts: expandedParts }, lm);
   const { tiles, size, pages } = packAtlas(layers);
-  const rig = buildRuntimeRig(width, height, lm, tiles, size, { maxYawDeg: input.maxYawDeg });
+  const rig = buildRuntimeRig(width, height, lm, tiles, size, {
+    maxYawDeg: input.maxYawDeg,
+    headTuning: input.headTuning,
+  });
   const ids = new Set(rig.parameters.map((axis) => axis.id));
   const physics = runtimePhysics(layers.map((layer) => layer.part), ids);
   const id = runtimeId(name);

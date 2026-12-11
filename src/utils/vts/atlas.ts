@@ -60,6 +60,24 @@ export function visibleLayers(input: CubismPackageInput, lm: AvatarLandmarks) {
       add(middle, 0, width, height, 'L');
       continue;
     }
+    if (!isSideView && part.role === 'hairpin') {
+      let crossesMiddle = false;
+      const bandX0 = Math.max(0, middle - 4);
+      const bandX1 = Math.min(width - 1, middle + 4);
+      for (let y = 0; y < height && !crossesMiddle; y++) {
+        for (let x = bandX0; x <= bandX1; x++) {
+          if (part.rgba[(y * width + x) * 4 + 3] > alphaThreshold) {
+            crossesMiddle = true;
+            break;
+          }
+        }
+      }
+      if (!crossesMiddle) {
+        add(0, 0, middle, height, 'R');
+        add(middle, 0, width, height, 'L');
+        continue;
+      }
+    }
     add(0, 0, width, height);
     if (isSideView || part.role !== 'back_hair' || layers.at(-1)?.part !== part) continue;
     // A continuous transparent gap below the chin separates back ornaments from the hair.
@@ -153,6 +171,59 @@ export function drawAtlasPage(tiles: Tile[], page: number, size: number, sourceW
         pixels[dst + 1] = src[offset + 1];
         pixels[dst + 2] = src[offset + 2];
         pixels[dst + 3] = src[offset + 3];
+      }
+    }
+
+    // Commercial Live2D Straight-Alpha Color Bleeding (3px border dilation into alpha===0 texels):
+    // Prevents GPU GL_LINEAR / bilinear texture filtering from blending (0,0,0,0) black into
+    // skin-mask patches (mouth/nose) or anti-aliased silhouettes in VTube Studio & WebGL!
+    const bx0 = Math.max(0, tile.x - 3);
+    const by0 = Math.max(0, tile.y - 3);
+    const bx1 = Math.min(size - 1, tile.x + tile.width + 2);
+    const by1 = Math.min(size - 1, tile.y + tile.height + 2);
+    const bw = bx1 - bx0 + 1;
+    const bh = by1 - by0 + 1;
+    const filled = new Uint8Array(bw * bh);
+    for (let ly = 0; ly < bh; ly++) {
+      const rowOff = (by0 + ly) * size + bx0;
+      for (let lx = 0; lx < bw; lx++) {
+        if (pixels[(rowOff + lx) * 4 + 3] > 0) filled[ly * bw + lx] = 1;
+      }
+    }
+    for (let pass = 1; pass <= 3; pass++) {
+      const nextMark = pass + 1;
+      for (let ly = 0; ly < bh; ly++) {
+        const gy = by0 + ly;
+        for (let lx = 0; lx < bw; lx++) {
+          const lIdx = ly * bw + lx;
+          if (filled[lIdx] !== 0) continue;
+          let rSum = 0, gSum = 0, bSum = 0, n = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = ly + dy;
+            if (ny < 0 || ny >= bh) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dx === 0 && dy === 0) continue;
+              const nx = lx + dx;
+              if (nx < 0 || nx >= bw) continue;
+              const nState = filled[ny * bw + nx];
+              if (nState > 0 && nState <= pass) {
+                const ni = ((by0 + ny) * size + (bx0 + nx)) * 4;
+                rSum += pixels[ni];
+                gSum += pixels[ni + 1];
+                bSum += pixels[ni + 2];
+                n++;
+              }
+            }
+          }
+          if (n > 0) {
+            const di = (gy * size + (bx0 + lx)) * 4;
+            pixels[di] = Math.round(rSum / n);
+            pixels[di + 1] = Math.round(gSum / n);
+            pixels[di + 2] = Math.round(bSum / n);
+            // Keep alpha strictly 0!
+            filled[lIdx] = nextMark;
+          }
+        }
       }
     }
   }

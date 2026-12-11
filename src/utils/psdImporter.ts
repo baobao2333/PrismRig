@@ -1,7 +1,14 @@
 import { initializeCanvas, readPsd, type Layer } from 'ag-psd';
 import type { AvatarLandmarks, AvatarModel, PartRole, RigPart } from '../types/rig';
 import { DEFAULT_LANDMARKS, PART_ROLE_META } from '../engine/presets';
-import { featherLimbJointOverlapRgba } from './vts/repair';
+import {
+  bleedAlphaBorderRgba,
+  DEFRINGE_ROLES,
+  defringePartRgba,
+  featherLimbJointOverlapRgba,
+  fillForeheadGapsUnderBangs,
+  sealEyelashHighlightNotches,
+} from './vts/repair';
 
 let nodeCanvasReady = false;
 function ensureNodeCanvasIfNeeded() {
@@ -800,8 +807,35 @@ export async function importPsdToAvatarModel(
     }
   }
 
-  // Seamless skin/sleeve joint-cap feathering across FK elbow & wrist overlaps for Browser WebGL preview
+  // Edge defringing, eyelash highlight-notch sealing, forehead gap protection, and FK limb joint feathering
   if (dw >= 128 && dh >= 128) {
+    for (const it of extracted) {
+      if (DEFRINGE_ROLES.has(it.cls.role)) {
+        it.rgba = defringePartRgba(it.rgba, dw, dh);
+      }
+    }
+    const headIt = extracted.find((it) => !it.cls.toggleParam && it.cls.role === 'head_base');
+    const bangsIts = extracted.filter(
+      (it) =>
+        !it.cls.toggleParam &&
+        (it.cls.role === 'front_hair' || it.cls.role === 'side_hair_l' || it.cls.role === 'side_hair_r')
+    );
+    if (headIt && bangsIts.length > 0) {
+      const unionBangs = new Uint8ClampedArray(dw * dh * 4);
+      for (const bp of bangsIts) {
+        for (let i = 3; i < unionBangs.length; i += 4) {
+          if (bp.rgba[i] > unionBangs[i]) unionBangs[i] = bp.rgba[i];
+        }
+      }
+      headIt.rgba = fillForeheadGapsUnderBangs(headIt.rgba, unionBangs, dw, dh);
+    }
+    for (const side of ['l', 'r'] as const) {
+      const lashIt = extracted.find((it) => !it.cls.toggleParam && it.cls.role === `eye_lash_${side}`);
+      const hlIt = extracted.find((it) => !it.cls.toggleParam && it.cls.role === `eye_highlight_outer_${side}`);
+      if (lashIt && hlIt) {
+        lashIt.rgba = sealEyelashHighlightNotches(lashIt.rgba, hlIt.rgba, dw, dh);
+      }
+    }
     const limbPairs: Array<[PartRole, PartRole]> = [
       ['arm_upper_l', 'arm_forearm_l'],
       ['arm_forearm_l', 'hand_l'],
@@ -863,7 +897,8 @@ export async function importPsdToAvatarModel(
     }
     usedIds.add(id);
 
-    const imageUrl = await encodeUrl(it.rgba, dw, dh);
+    const gpuReadyRgba = dw >= 128 && dh >= 128 ? bleedAlphaBorderRgba(it.rgba, dw, dh, 2) : it.rgba;
+    const imageUrl = await encodeUrl(gpuReadyRgba, dw, dh);
     parts.push({
       id,
       name: it.name,

@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import type {
   AvatarLandmarks,
   AvatarModel,
+  HeadRigTuning,
   PartRole,
   Point2D,
   RectNorm,
@@ -169,6 +170,7 @@ async function writeModelToZipFolder(folder: JSZip, model: AvatarModel): Promise
     createdWith: model.createdWith,
     createdAt: new Date(model.createdAt || Date.now()).toISOString(),
     ...(model.modelNote ? { modelNote: model.modelNote } : {}),
+    ...(model.headTuning ? { headTuning: model.headTuning } : {}),
     landmarks: model.landmarks,
     parts: manifestParts,
   };
@@ -282,6 +284,21 @@ export function normalizeLandmarks(raw: any): AvatarLandmarks {
     hairRootR: normalizePoint(raw?.hairRootR, d.hairRootR),
     bangsRoot: normalizePoint(raw?.bangsRoot, d.bangsRoot),
   };
+}
+
+export function normalizeHeadTuning(raw: any): HeadRigTuning | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: HeadRigTuning = {};
+  if (typeof raw.faceTurnGain === 'number' && Number.isFinite(raw.faceTurnGain)) out.faceTurnGain = raw.faceTurnGain;
+  if (typeof raw.chinLiftGain === 'number' && Number.isFinite(raw.chinLiftGain)) out.chinLiftGain = raw.chinLiftGain;
+  if (typeof raw.chinDropGain === 'number' && Number.isFinite(raw.chinDropGain)) out.chinDropGain = raw.chinDropGain;
+  if (typeof raw.featureParallaxGain === 'number' && Number.isFinite(raw.featureParallaxGain)) {
+    out.featureParallaxGain = raw.featureParallaxGain;
+  }
+  if (typeof raw.sideHairFlipDeg === 'number' && Number.isFinite(raw.sideHairFlipDeg)) {
+    out.sideHairFlipDeg = raw.sideHairFlipDeg;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function normalizeRole(raw: unknown): PartRole {
@@ -454,6 +471,7 @@ async function parseSingleModelFromZip(
     createdWith: normalizeSource(rigJson?.createdWith),
     createdAt: normalizeCreatedAt(rigJson?.createdAt),
     modelNote: typeof rigJson?.modelNote === 'string' ? rigJson.modelNote : '从 KomaRig 资产包导入',
+    ...(normalizeHeadTuning(rigJson?.headTuning) ? { headTuning: normalizeHeadTuning(rigJson?.headTuning) } : {}),
   };
 }
 
@@ -529,6 +547,7 @@ function parseSingleModelFromJson(rawText: string, fallbackName: string): Avatar
     createdWith: normalizeSource(rigJson?.createdWith),
     createdAt: normalizeCreatedAt(rigJson?.createdAt),
     modelNote: typeof rigJson?.modelNote === 'string' ? rigJson.modelNote : '从 JSON 模型导入',
+    ...(normalizeHeadTuning(rigJson?.headTuning) ? { headTuning: normalizeHeadTuning(rigJson?.headTuning) } : {}),
   };
 }
 

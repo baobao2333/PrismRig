@@ -579,6 +579,20 @@ export default function App() {
     }));
   }, []);
 
+  const handleHeadTuningChange = useCallback(
+    (patch: Partial<NonNullable<AvatarModel['headTuning']>> | null) => {
+      setModel((m) => {
+        const next: AvatarModel =
+          patch === null
+            ? { ...m, headTuning: undefined }
+            : { ...m, headTuning: { ...(m.headTuning ?? {}), ...patch } };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
+
   const handleMovePartZ = useCallback(
     (partId: string, dir: 'up' | 'down') => {
       setModel((m) => {
@@ -1559,8 +1573,10 @@ export default function App() {
           params={params}
           liveParams={liveParams}
           toggles={modelToggles}
+          headTuning={model.headTuning}
           onParamChange={handleParamChange}
           onToggleChange={handleToggleParamChange}
+          onHeadTuningChange={handleHeadTuningChange}
           onResetParams={handleResetParams}
         />
       </div>

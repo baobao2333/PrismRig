@@ -6,6 +6,7 @@ export const DEFAULT_RIG_PARAMS: RigParams = {
   angleZ: 0,
   eyeLOpen: 1,
   eyeROpen: 1,
+  eyeSmile: 0,
   eyeBallX: 0,
   eyeBallY: 0,
   browY: 0,
@@ -37,6 +38,7 @@ export const EXPRESSION_PRESETS: ExpressionPreset[] = [
     overrides: {
       eyeLOpen: 1.0,
       eyeROpen: 1.0,
+      eyeSmile: 0.0,
       browY: 0.0,
       mouthOpenY: 0.0,
       cheekBlush: 0.18,
@@ -50,6 +52,7 @@ export const EXPRESSION_PRESETS: ExpressionPreset[] = [
     overrides: {
       eyeLOpen: 0.85,
       eyeROpen: 0.85,
+      eyeSmile: 0.0,
       browY: -0.75,
       mouthOpenY: 0.0,
       cheekBlush: 0.55,
@@ -67,6 +70,7 @@ export const EXPRESSION_PRESETS: ExpressionPreset[] = [
     overrides: {
       eyeLOpen: 0.78,
       eyeROpen: 0.78,
+      eyeSmile: 0.45,
       browY: 0.35,
       mouthOpenY: 0.0,
       cheekBlush: 0.92,
@@ -83,6 +87,7 @@ export const EXPRESSION_PRESETS: ExpressionPreset[] = [
     overrides: {
       eyeLOpen: 0.0,
       eyeROpen: 1.0,
+      eyeSmile: 0.85,
       browY: 0.28,
       mouthOpenY: 0.48,
       cheekBlush: 0.42,
@@ -97,6 +102,7 @@ export const EXPRESSION_PRESETS: ExpressionPreset[] = [
     overrides: {
       eyeLOpen: 1.0,
       eyeROpen: 1.0,
+      eyeSmile: 0.0,
       browY: 0.95,
       mouthOpenY: 0.85,
       cheekBlush: 0.25,
@@ -111,6 +117,7 @@ export const EXPRESSION_PRESETS: ExpressionPreset[] = [
     overrides: {
       eyeLOpen: 0.0,
       eyeROpen: 0.0,
+      eyeSmile: 0.0,
       browY: 0.22,
       mouthOpenY: 0.0,
       cheekBlush: 0.32,
