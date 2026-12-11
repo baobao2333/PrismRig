@@ -1,6 +1,7 @@
 import { initializeCanvas, readPsd, type Layer } from 'ag-psd';
 import type { AvatarLandmarks, AvatarModel, PartRole, RigPart } from '../types/rig';
 import { DEFAULT_LANDMARKS, PART_ROLE_META } from '../engine/presets';
+import { featherLimbJointOverlapRgba } from './vts/repair';
 
 let nodeCanvasReady = false;
 function ensureNodeCanvasIfNeeded() {
@@ -235,7 +236,7 @@ interface Classification {
 
 const ROOT_CHARACTER_RE = /^(全身|人物|角色|立绘|模型|model|character|root)$/i;
 const CONTAINER_RE =
-  /^(全身|人物|角色|立绘|模型|model|character|root|头|头部|head|脸|脸部|face|表情|expression|躯干|身体|body|torso|服装|衣服|下层服装|outfit|clothes|前发|后发|侧发|双马尾|头发|hair|左眼|右眼|眼|眼睛|eyes?|嘴|嘴巴|口|mouth|嘴内|眼瞳|眼皮|兔耳|兽耳|腰间蝴蝶结)$/i;
+  /^(全身|人物|角色|立绘|模型|model|character|root|头|头部|head|脸|脸部|face|表情|expression|躯干|身体|body|torso|左臂|右臂|双腿|腿部|arms?|legs?|服装|衣服|下层服装|outfit|clothes|前发|后发|侧发|双马尾|头发|hair|左眼|右眼|眼|眼睛|eyes?|嘴|嘴巴|口|mouth|嘴内|眼瞳|眼皮|兔耳|兽耳|腰间蝴蝶结)$/i;
 
 const OPTIONAL_TOGGLE_RULES: Array<{ re: RegExp; param: string; label: string; isExpr?: boolean }> = [
   { re: /斗篷|披风|cloak|cape/i, param: 'ParamToggleCloak', label: '斗篷' },
@@ -289,14 +290,18 @@ function isStructuralContainerGroup(layer: Layer): boolean {
 function shouldRecurseGroup(layer: Layer, depth: number): boolean {
   if (!Array.isArray(layer.children) || layer.children.length === 0) return false;
   const nm = (layer.name || '').trim();
-  // Keep atomic multi-piece objects unified (do NOT explode shoes, chest brooch, collar, shawl, skirt, arms into tiny shards!)
-  if (/^(左鞋|右鞋|裙子|胸部|披肩|领子|兔头装饰|左臂|右臂|双腿|欧派|头顶|呆毛|左兔耳|右兔耳|发卡|哭泣表情|嘲笑表情|魔女-联觉-后侧)$/i.test(nm)) {
+  // Wrapper folder named 左手/右手 that actually wraps 大臂/小臂 segments (e.g. 左臂 -> 左手 -> [左大臂, 左小臂, 左手])
+  if (/^(左手|右手|hand.?l|hand.?r)$/i.test(nm)) {
+    return layer.children.some((c) => /大臂|小臂|上臂|前臂|upper.?arm|forearm/i.test((c.name || '').trim()));
+  }
+  // Keep atomic multi-piece objects unified (do NOT explode shoes, chest brooch, collar, shawl, skirt into tiny shards!)
+  if (/^(左鞋|右鞋|裙子|胸部|披肩|领子|兔头装饰|欧派|头顶|呆毛|左兔耳|右兔耳|发卡|哭泣表情|嘲笑表情|魔女-联觉-后侧)$/i.test(nm)) {
     return false;
   }
   if (depth === 0 && ROOT_CHARACTER_RE.test(nm)) return true;
   if (CONTAINER_RE.test(nm)) return true;
   return layer.children.some((c) =>
-    /^(下层服装|裙子|胸部|披肩|领子|斗篷|腰间蝴蝶结|兔头装饰|左眼|右眼|嘴|脖子|左臂|右臂|刘海|左侧|右侧|后脑|呆毛|左兔耳|右兔耳|眼白|眼瞳|眼皮)$/i.test(
+    /^(下层服装|裙子|胸部|披肩|领子|斗篷|腰间蝴蝶结|兔头装饰|左眼|右眼|嘴|脖子|左臂|右臂|左大臂|右大臂|左小臂|右小臂|左腿|右腿|刘海|左侧|右侧|后脑|呆毛|左兔耳|右兔耳|眼白|眼瞳|眼皮)$/i.test(
       (c.name || '').trim()
     )
   );
@@ -387,8 +392,17 @@ function classifyLayer(name: string, ancestors: string[], hidden: boolean, layer
     }
   }
 
-  // Body & outfit parts (followHead = 0)
+  // Body, Skeletal Limbs (FK Rigid Bones), & Outfit parts (followHead = 0)
   if (/脖子|颈|neck/i.test(name)) return { role: 'neck', followHead: 0, physicsWeight: 0, ...toggle };
+  if (!inHead && /大臂|上臂|upper.?arm/i.test(name)) {
+    return { role: isRight ? 'arm_upper_r' : 'arm_upper_l', followHead: 0, physicsWeight: 0, ...toggle };
+  }
+  if (!inHead && /小臂|前臂|forearm|lower.?arm/i.test(name)) {
+    return { role: isRight ? 'arm_forearm_r' : 'arm_forearm_l', followHead: 0, physicsWeight: 0, ...toggle };
+  }
+  if (!inHead && /^(左手|右手|手|掌|手掌|大拇指|拇指|食指.*|中指.*|无名指.*|小指.*|手指.*|hand|palm|thumb|finger.*)$/i.test(name)) {
+    return { role: isRight ? 'hand_r' : 'hand_l', followHead: 0, physicsWeight: 0, ...toggle };
+  }
   if (/左臂|arm.?l|left.?arm/i.test(name)) return { role: 'arm_l', followHead: 0, physicsWeight: 0, ...toggle };
   if (/右臂|arm.?r|right.?arm/i.test(name)) return { role: 'arm_r', followHead: 0, physicsWeight: 0, ...toggle };
   if (/斗篷后|帽子未戴后|cloak.?back|cape.?back/i.test(name)) {
@@ -396,6 +410,12 @@ function classifyLayer(name: string, ancestors: string[], hidden: boolean, layer
   }
   if (/后侧|领子后|披肩后|back.?collar|outfit.?back/i.test(full)) {
     return { role: 'skirt_back', followHead: 0, physicsWeight: 0, ...toggle };
+  }
+  if (!inHead && /^(左腿|左大腿|左小腿|左脚|左鞋|左袜|left.?leg|leg.?l|left.?shoe|shoe.?l)$/i.test(name)) {
+    return { role: 'leg_l', followHead: 0, physicsWeight: 0, ...toggle };
+  }
+  if (!inHead && /^(右腿|右大腿|右小腿|右脚|右鞋|右袜|right.?leg|leg.?r|right.?shoe|shoe.?r)$/i.test(name)) {
+    return { role: 'leg_r', followHead: 0, physicsWeight: 0, ...toggle };
   }
   if (/左带|右带|飘带|ribbon.?tail/i.test(name) && !inHead) {
     return { role: 'skirt_front', followHead: 0, physicsWeight: 0.62, ...toggle };
@@ -463,16 +483,50 @@ interface ExtractedItem {
 }
 
 /**
- * Coalesce fragmented skin/torso sub-pieces (e.g. 脸色+脸线+腮红 -> 1 unified head_base,
- * 肩膀+肚子+胯+双腿+左鞋+右鞋 -> 1 unified body_base, 左环+右环+中心勋章 -> 1 rigid waist bow)
- * so deformable meshes never crack along internal sub-layer boundaries!
+ * Coalesce fragmented skin/torso/hand/leg sub-pieces (e.g. 脸色+脸线+腮红 -> 1 unified head_base,
+ * 左腿+左鞋 -> 1 rigid leg_l, 食指下+大拇指+左手 -> 1 rigid hand_l, 肩膀+肚子+胯+胖次+欧派 -> torso body_base,
+ * 左环+右环+中心勋章 -> 1 rigid waist bow) while strictly preserving front/back limb occlusion order!
  */
 function coalesceFragmentedParts(raw: ExtractedItem[], dw: number, dh: number): ExtractedItem[] {
-  const mergeRoles = new Set<PartRole>(['head_base', 'body_base', 'eye_sclera_l', 'eye_sclera_r', 'eye_iris_l', 'eye_iris_r', 'eye_lash_l', 'eye_lash_r', 'eye_highlight_outer_l', 'eye_highlight_outer_r', 'eyebrows', 'mouth_teeth']);
+  const mergeRoles = new Set<PartRole>([
+    'head_base',
+    'body_base',
+    'leg_l',
+    'leg_r',
+    'hand_l',
+    'hand_r',
+    'eye_sclera_l',
+    'eye_sclera_r',
+    'eye_iris_l',
+    'eye_iris_r',
+    'eye_lash_l',
+    'eye_lash_r',
+    'eye_highlight_outer_l',
+    'eye_highlight_outer_r',
+    'eyebrows',
+    'mouth_teeth',
+  ]);
+  const limbRoles = new Set<PartRole>([
+    'leg_l',
+    'leg_r',
+    'arm_l',
+    'arm_r',
+    'arm_upper_l',
+    'arm_forearm_l',
+    'hand_l',
+    'arm_upper_r',
+    'arm_forearm_r',
+    'hand_r',
+  ]);
   const buckets = new Map<string, ExtractedItem>();
   const result: ExtractedItem[] = [];
+  let seenLimb = false;
 
   for (const item of raw) {
+    if (!item.cls.toggleParam && limbRoles.has(item.cls.role)) {
+      seenLimb = true;
+    }
+
     const canCoalesce =
       !item.cls.toggleParam &&
       (mergeRoles.has(item.cls.role) ||
@@ -484,10 +538,15 @@ function coalesceFragmentedParts(raw: ExtractedItem[], dw: number, dh: number): 
       continue;
     }
 
+    // Separate rear pelvis (屁股/胖次后 drawn behind legs) from front torso (肩膀/肚子/胯/胖次 drawn in front of upper-arm & hip joints!)
     const key = item.cls.rigid
       ? 'rigid_waist_bow'
       : item.cls.role === 'skirt_front' && /左带|右带/.test(item.name)
       ? 'soft_waist_ribbon'
+      : item.cls.role === 'body_base'
+      ? seenLimb
+        ? 'role_body_base_front'
+        : 'role_body_base_rear'
       : `role_${item.cls.role}`;
 
     const existing = buckets.get(key);
@@ -501,8 +560,18 @@ function coalesceFragmentedParts(raw: ExtractedItem[], dw: number, dh: number): 
             ? '腰结飘带(柔体)'
             : item.cls.role === 'head_base'
             ? '脸底与腮红'
-            : item.cls.role === 'body_base'
-            ? '躯干与双腿鞋袜'
+            : key === 'role_body_base_rear'
+            ? '后臀素体'
+            : key === 'role_body_base_front'
+            ? '躯干素体'
+            : item.cls.role === 'leg_l'
+            ? '左腿与左鞋(刚体骨)'
+            : item.cls.role === 'leg_r'
+            ? '右腿与右鞋(刚体骨)'
+            : item.cls.role === 'hand_l'
+            ? '左手(刚体骨)'
+            : item.cls.role === 'hand_r'
+            ? '右手(刚体骨)'
             : item.name,
         rgba: new Uint8ClampedArray(item.rgba),
       };
@@ -511,8 +580,13 @@ function coalesceFragmentedParts(raw: ExtractedItem[], dw: number, dh: number): 
     } else {
       blendRgbaBuffers(existing.rgba, item.rgba, 1, null, item.cls.blendMode === 'multiply');
       existing.bounds = measureAlphaBounds(existing.rgba, dw, dh);
+      // Hands sit above forearm wrist cuffs even when under-finger layers (食指下/大拇指) precede 左大臂 in the PSD!
+      if (item.cls.role === 'hand_l' || item.cls.role === 'hand_r') {
+        existing.zOrder = Math.max(existing.zOrder, item.zOrder);
+      }
     }
   }
+  result.sort((a, b) => a.zOrder - b.zOrder);
   return result;
 }
 
@@ -619,8 +693,8 @@ export async function importPsdToAvatarModel(
       const nm = (layer.name || '图层').trim();
       if (DRAFT_OR_REF_RE.test(nm)) continue;
       if (hasNamedSemanticSiblings && /^(图层\s*\d+|Layer\s*\d+)$/i.test(nm)) continue;
-      // Skip legacy unused backup layers inside hair/torso (e.g. hidden 图层9/10/11/12 or 左大臂2/3)
-      if (layer.hidden && /^(图层\s*\d+|左大臂\d*|右大臂\d*|右手\d+|正向本体|.*正向本体)$/i.test(nm)) {
+      // Skip legacy unused backup layers or unrigged alternate arm-gesture sketches inside hair/torso
+      if (layer.hidden && /^(图层\s*\d+|左大臂\d*|右大臂\d*|右手\d+|正向本体|.*正向本体|.*手势)$/i.test(nm)) {
         continue;
       }
 
@@ -723,6 +797,24 @@ export async function importPsdToAvatarModel(
         }
         it.bounds = measureAlphaBounds(it.rgba, dw, dh);
       }
+    }
+  }
+
+  // Seamless skin/sleeve joint-cap feathering across FK elbow & wrist overlaps for Browser WebGL preview
+  if (dw >= 128 && dh >= 128) {
+    const limbPairs: Array<[PartRole, PartRole]> = [
+      ['arm_upper_l', 'arm_forearm_l'],
+      ['arm_forearm_l', 'hand_l'],
+      ['arm_upper_r', 'arm_forearm_r'],
+      ['arm_forearm_r', 'hand_r'],
+    ];
+    for (const [rA, rB] of limbPairs) {
+      const a = extracted.find((it) => !it.cls.toggleParam && it.cls.role === rA);
+      const b = extracted.find((it) => !it.cls.toggleParam && it.cls.role === rB);
+      if (!a || !b) continue;
+      const top = a.zOrder >= b.zOrder ? a : b;
+      const bot = top === a ? b : a;
+      top.rgba = featherLimbJointOverlapRgba(top.rgba, bot.rgba, dw, dh);
     }
   }
 

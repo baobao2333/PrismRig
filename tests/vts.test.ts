@@ -769,9 +769,12 @@ test('3D Body XYZ supports deep forward lean Y=-15, multi-layer body depth warps
   // indices in combinations([X, Y, Z, Breath]): X=0 (-10), Y=0 (-15), Z=2 (+10), Breath=0 -> 0 + 0*3 + 2*12 = 24
   const worstFrame = rigidWarp.frames[24];
   const cols = rigidWarp.columns + 1;
-  const p0 = [worstFrame[(2 * cols + 0) * 2], worstFrame[(2 * cols + 0) * 2 + 1]];
-  const pMid = [worstFrame[(2 * cols + 2) * 2], worstFrame[(2 * cols + 2) * 2 + 1]];
-  const pEnd = [worstFrame[(2 * cols + 4) * 2], worstFrame[(2 * cols + 4) * 2 + 1]];
+  const midR = Math.floor(rigidWarp.rows / 2);
+  const midC = Math.floor(rigidWarp.columns / 2);
+  const endC = rigidWarp.columns;
+  const p0 = [worstFrame[(midR * cols + 0) * 2], worstFrame[(midR * cols + 0) * 2 + 1]];
+  const pMid = [worstFrame[(midR * cols + midC) * 2], worstFrame[(midR * cols + midC) * 2 + 1]];
+  const pEnd = [worstFrame[(midR * cols + endC) * 2], worstFrame[(midR * cols + endC) * 2 + 1]];
   const midErr = Math.hypot(pMid[0] - (p0[0] + pEnd[0]) * 0.5, pMid[1] - (p0[1] + pEnd[1]) * 0.5);
   assert.ok(midErr < 1e-5, `Rigid torso accent must remain strictly straight/non-wavy (err=${midErr})`);
 
@@ -895,4 +898,137 @@ test('browser QA audit sheet compiles RuntimeRig, checks 144 extreme Body XYZ co
   assert.equal(report.grid12.rgba.length, report.grid12.width * report.grid12.height * 4);
   assert.equal(report.seamZoom.rgba.length, report.seamZoom.width * report.seamZoom.height * 4);
   assert.equal(report.head4Angle.rgba.length, report.head4Angle.width * report.head4Angle.height * 4);
+});
+
+test('FK skeletal limb & ribcage hierarchy keeps all 8 limb bones 100% rigid (<0.05% strain) and joints welded across extreme Body XYZ', async () => {
+  const width = 160;
+  const height = 200;
+  const box = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * width + x) * 4;
+        rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+      }
+    }
+    return rgba;
+  };
+
+  // Build commercial nested PSD with segmented arms (UpperArm -> Forearm -> Hand + fingers) and legs + shoes
+  const psdBytes = buildGroupedPsd({
+    width,
+    height,
+    nodes: [
+      {
+        name: '全身',
+        children: [
+          {
+            name: '躯干',
+            children: [
+              { name: '屁股', rgba: box(68, 86, 92, 102, 245, 218, 208) },
+              {
+                name: '双腿',
+                children: [
+                  { name: '右腿', rgba: box(82, 86, 98, 170, 248, 222, 212) },
+                  { name: '左腿', rgba: box(62, 86, 78, 170, 248, 222, 212) },
+                ],
+              },
+              {
+                name: '左臂',
+                children: [
+                  { name: '食指下', rgba: box(50, 92, 55, 98, 245, 215, 205) },
+                  { name: '大拇指', rgba: box(52, 88, 58, 97, 247, 218, 208) },
+                  {
+                    name: '左手',
+                    children: [
+                      { name: '左大臂', rgba: box(60, 48, 72, 74, 248, 222, 212) },
+                      { name: '左小臂', rgba: box(54, 70, 66, 92, 248, 222, 212) },
+                      { name: '左手', rgba: box(48, 88, 60, 99, 250, 226, 216) },
+                    ],
+                  },
+                ],
+              },
+              {
+                name: '右臂',
+                children: [
+                  { name: '右大臂', rgba: box(88, 48, 100, 74, 248, 222, 212) },
+                  { name: '右小臂', rgba: box(94, 70, 106, 92, 248, 222, 212) },
+                  { name: '右手', rgba: box(100, 88, 112, 99, 250, 226, 216) },
+                ],
+              },
+              { name: '肩膀', rgba: box(68, 46, 92, 70, 250, 224, 214) },
+              { name: '肚子', rgba: box(68, 66, 92, 90, 250, 224, 214) },
+              { name: '胯', rgba: box(66, 84, 94, 100, 250, 224, 214) },
+              { name: '脖子', rgba: box(74, 38, 86, 49, 250, 226, 216) },
+            ],
+          },
+          {
+            name: '下层服装',
+            children: [
+              { name: '右鞋', rgba: box(83, 156, 97, 176, 60, 58, 85) },
+              { name: '左鞋', rgba: box(63, 156, 77, 176, 60, 58, 85) },
+              { name: '胸部', rgba: box(68, 52, 92, 74, 75, 80, 120) },
+            ],
+          },
+          {
+            name: '头',
+            children: [
+              { name: '脸', rgba: box(64, 16, 96, 42, 252, 232, 224) },
+              { name: '刘海', rgba: box(62, 12, 98, 28, 245, 175, 210) },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const rawbuffers = new Map<string, Uint8ClampedArray>();
+  let seq = 0;
+  const model = await importPsdToAvatarModel(psdBytes, 'FkSkeleton.psd', {
+    encodeRgbaUrl: async (rgba) => {
+      const k = `mem://${seq++}`;
+      rawbuffers.set(k, new Uint8ClampedArray(rgba));
+      return k;
+    },
+  });
+
+  // Verify discrete FK limb bone extraction & draw order
+  const upperL = model.parts.find((p) => p.role === 'arm_upper_l');
+  const foreL = model.parts.find((p) => p.role === 'arm_forearm_l');
+  const handL = model.parts.find((p) => p.role === 'hand_l');
+  const legL = model.parts.find((p) => p.role === 'leg_l');
+  const legR = model.parts.find((p) => p.role === 'leg_r');
+  assert.ok(upperL && foreL && handL && legL && legR, 'Expected discrete segmented FK limb bone parts');
+  assert.ok(
+    upperL.zIndex < foreL.zIndex && foreL.zIndex < handL.zIndex,
+    `Expected UpperArm (${upperL.zIndex}) < Forearm (${foreL.zIndex}) < Hand (${handL.zIndex})`
+  );
+
+  // Compile full RuntimeRig and verify 100% rigid limb bones (<0.05% strain) & 8 skeletal limb warps
+  const report = generateRigQaAudit({
+    name: model.name,
+    width: model.width,
+    height: model.height,
+    landmarks: model.landmarks,
+    parts: model.parts.map((p) => ({
+      id: p.id,
+      name: p.name,
+      role: p.role,
+      zIndex: p.zIndex,
+      rgba: rawbuffers.get(p.imageUrl)!,
+      followHead: p.followHead,
+      physicsWeight: p.physicsWeight,
+      pivot: p.pivot,
+      rigid: p.rigid,
+      blendMode: p.blendMode,
+    })),
+  });
+
+  assert.equal(report.stats.limbBoneCount, 8, 'Expected 8 root FK limb bone warps (L/R UpperArm, Forearm, Hand, Leg)');
+  assert.equal(report.stats.flippedTriangles, 0);
+  assert.equal(report.stats.maxLegHorizDriftPx, 0, 'Expected 0.00px horizontal drift on rigid leg bones');
+  assert.ok(
+    report.stats.maxLimbStrainPct < 0.05,
+    `Expected 100% rigid Euclidean limb bones (<0.05% edge strain), got ${report.stats.maxLimbStrainPct}%`
+  );
 });

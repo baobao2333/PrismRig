@@ -132,18 +132,18 @@ export const RigQaModal: React.FC<RigQaModalProps> = ({
               </span>
               <span
                 className={`rounded-full px-2.5 py-0.5 font-mono-num ${
-                  stats.maxLegHorizDriftPx <= 1 && stats.maxShoulderSlipPx <= 4
+                  stats.maxLegHorizDriftPx <= 1 && stats.maxShoulderSlipPx <= 4 && stats.maxLimbStrainPct < 0.5
                     ? 'bg-[#DCFCE7] text-[#15803D] font-semibold'
                     : 'bg-[#FEF3C7] text-[#B45309] font-semibold'
                 }`}
               >
-                下肢偏移 {stats.maxLegHorizDriftPx}px · 肩部滑移 {stats.maxShoulderSlipPx}px
+                四肢骨应变 {stats.maxLimbStrainPct}% · 下肢偏移 {stats.maxLegHorizDriftPx}px · 肩滑移 {stats.maxShoulderSlipPx}px
               </span>
               <span className="rounded-full bg-white border border-[#E2DDD3] px-2.5 py-0.5 font-mono-num text-[#3B3834]">
                 BodyY: [{stats.bodyYKeys.join(', ')}]
               </span>
               <span className="rounded-full bg-white border border-[#E2DDD3] px-2.5 py-0.5 text-[#3B3834]">
-                {stats.layerCount} 图层 · {stats.warpCount} 变形器（刚体锁 {stats.rigidWarpCount}）
+                {stats.layerCount} 图层 · 四肢刚体骨 {stats.limbBoneCount} · 刚体饰品锁 {stats.rigidWarpCount}
               </span>
               {stats.toggleParams.length > 0 && (
                 <span className="rounded-full bg-[#EEF2FD] text-[#254EDB] px-2.5 py-0.5 font-medium">

@@ -252,6 +252,209 @@ function rotateIsotropic(
 }
 
 /**
+ * Exact 2D Euclidean rigid bone transform in pixel-aspect-corrected normalized coordinates.
+ * Preserves bone lengths, widths, and internal angles 100% (det === 1, zero shear/squash).
+ */
+function applyRigidBone2D(
+  x: number,
+  y: number,
+  pivLocalX: number,
+  pivLocalY: number,
+  pivWorldX: number,
+  pivWorldY: number,
+  angleRad: number,
+  aspect: number
+): [number, number] {
+  const dx = (x - pivLocalX) * aspect;
+  const dy = y - pivLocalY;
+  const c = Math.cos(angleRad);
+  const s = Math.sin(angleRad);
+  return [pivWorldX + (dx * c - dy * s) / aspect, pivWorldY + (dx * s + dy * c)];
+}
+
+interface ArmFkChain {
+  shRest: [number, number];
+  elRest: [number, number];
+  wrRest: [number, number];
+  shWorld: [number, number];
+  elWorld: [number, number];
+  wrWorld: [number, number];
+  thetaUpper: number;
+  thetaFore: number;
+  thetaHand: number;
+}
+
+interface FrameBodySkeleton {
+  cx: number;
+  shoulderY: number;
+  bustY: number;
+  waistJointY: number;
+  ribcageBottomY: number;
+  pelvisTopY: number;
+  ankleY: number;
+  torsoRx: number;
+  tX: number;
+  tZ: number;
+  bow: number;
+  leanBack: number;
+  inhale: number;
+  thetaRib: number;
+  evalBody: (x: number, y: number, withChestBell: boolean) => [number, number];
+  armL: ArmFkChain | null;
+  armR: ArmFkChain | null;
+}
+
+function buildFrameBodySkeleton(
+  model: AvatarModel,
+  partBoundsLookup: (part: RigPart) => RectNorm,
+  p: RigParams,
+  aspect: number
+): FrameBodySkeleton {
+  const lm = model.landmarks;
+  const Rx = Math.max(0.04, lm.faceRadius.rx);
+  const Ry = Math.max(0.045, lm.faceRadius.ry);
+  const cx = lm.headPivot.x;
+  const shoulderY = lm.headPivot.y + Math.max(0.025, Ry * 0.45);
+  const bustY = lm.bustCenter.y;
+  const waistJointY = lm.bustCenter.y + Math.max(0.055, lm.bustCenter.h * 0.68);
+  const lumbarHalf = Math.max(0.022, lm.bustCenter.h * 0.24);
+  const ribcageBottomY = Math.max(shoulderY + 0.035, waistJointY - lumbarHalf);
+  const pelvisTopY = Math.min(0.92, Math.max(ribcageBottomY + 0.04, waistJointY + lumbarHalf));
+  const ankleY = Math.min(0.97, Math.max(pelvisTopY + 0.14, pelvisTopY + lm.bustCenter.h * 2.4));
+  const torsoRx = Math.max(lm.bustCenter.w * 0.6, Rx * 1.45, 0.075);
+  const bodyFaceWY = 2 * Rx * aspect;
+
+  const tX = Math.max(-1, Math.min(1, p.bodyAngleX / 10.0));
+  const rawBodyY = p.bodyAngleY ?? 0;
+  const tY = rawBodyY >= 0 ? Math.min(1, rawBodyY / 10.0) : Math.max(-1, rawBodyY / 15.0);
+  const tZ = Math.max(-1, Math.min(1, p.bodyAngleZ / 10.0));
+  const bow = Math.max(0, -tY);
+  const leanBack = Math.max(0, tY);
+  const inhale = p.breath;
+
+  const dxRib = tX * torsoRx * 0.085;
+  const bowDrop = bow * Math.max(0.024, bodyFaceWY * 0.3);
+  const backLift = leanBack * Math.max(0.013, bodyFaceWY * 0.14);
+  const dyRib = bowDrop - backLift - 0.002 * inhale;
+  const thetaRib = tZ * ((3.8 * Math.PI) / 180.0);
+
+  const evalBody = (x: number, y: number, withChestBell: boolean): [number, number] => {
+    const wRib = 1.0 - smoothstep(ribcageBottomY, pelvisTopY, y);
+    const [rxOut, ryOut] = applyRigidBone2D(
+      x,
+      y,
+      cx,
+      pelvisTopY,
+      cx + dxRib * wRib,
+      pelvisTopY + dyRib * wRib,
+      thetaRib * wRib,
+      aspect
+    );
+    if (!withChestBell || inhale <= 1e-5) return [rxOut, ryOut];
+    const chestBell = Math.exp(-(((y - bustY) / Math.max(0.07, lm.bustCenter.h * 0.85)) ** 2)) * wRib;
+    return [rxOut + (x - cx) * 0.012 * chestBell * inhale, ryOut - 0.0018 * chestBell * inhale];
+  };
+
+  const solveArmSide = (isLeft: boolean): ArmFkChain | null => {
+    const sideSign = isLeft ? -1 : 1;
+    const upperRole = isLeft ? 'arm_upper_l' : 'arm_upper_r';
+    const foreRole = isLeft ? 'arm_forearm_l' : 'arm_forearm_r';
+    const handRole = isLeft ? 'hand_l' : 'hand_r';
+    const wholeRole = isLeft ? 'arm_l' : 'arm_r';
+
+    const upperPart = model.parts.find((pt) => pt.visible && pt.followHead <= 0.1 && pt.role === upperRole);
+    const forePart = model.parts.find((pt) => pt.visible && pt.followHead <= 0.1 && pt.role === foreRole);
+    const handPart = model.parts.find((pt) => pt.visible && pt.followHead <= 0.1 && pt.role === handRole);
+    const wholePart = model.parts.find((pt) => pt.visible && pt.followHead <= 0.1 && !pt.rigid && pt.role === wholeRole);
+
+    if (!upperPart && !forePart && !handPart && !wholePart) return null;
+
+    const boxOf = (pt: RigPart) => {
+      const b = partBoundsLookup(pt);
+      return { l: b.x, r: b.x + b.w, t: b.y, b: b.y + b.h };
+    };
+
+    let shRest: [number, number];
+    let elRest: [number, number];
+    let wrRest: [number, number];
+
+    if (upperPart) {
+      const u = boxOf(upperPart);
+      shRest = [
+        isLeft ? u.l + (u.r - u.l) * 0.72 : u.l + (u.r - u.l) * 0.28,
+        Math.min(ribcageBottomY - 0.005, u.t + (u.b - u.t) * 0.14),
+      ];
+      if (forePart) {
+        const f = boxOf(forePart);
+        const ovL = Math.max(u.l, f.l);
+        const ovR = Math.min(u.r, f.r);
+        const ovT = Math.max(u.t, f.t);
+        const ovB = Math.min(u.b, f.b);
+        elRest = [
+          ovR > ovL ? (ovL + ovR) * 0.5 : (u.l + u.r) * 0.5,
+          ovB > ovT ? (ovT + ovB) * 0.5 : u.b - (u.b - u.t) * 0.08,
+        ];
+        if (handPart) {
+          const h = boxOf(handPart);
+          const wL = Math.max(f.l, h.l);
+          const wR = Math.min(f.r, h.r);
+          const wT = Math.max(f.t, h.t);
+          const wB = Math.min(f.b, h.b);
+          wrRest = [
+            wR > wL ? (wL + wR) * 0.5 : (h.l + h.r) * 0.5,
+            wB > wT ? (wT + wB) * 0.5 : f.b - (f.b - f.t) * 0.08,
+          ];
+        } else {
+          wrRest = [(f.l + f.r) * 0.5, f.b - (f.b - f.t) * 0.08];
+        }
+      } else {
+        elRest = [(u.l + u.r) * 0.5, u.b];
+        wrRest = elRest;
+      }
+    } else {
+      const a = wholePart
+        ? boxOf(wholePart)
+        : { l: cx + sideSign * 0.08, r: cx + sideSign * 0.18, t: shoulderY, b: pelvisTopY };
+      shRest = [
+        isLeft ? a.l + (a.r - a.l) * 0.78 : a.l + (a.r - a.l) * 0.22,
+        Math.min(ribcageBottomY - 0.005, a.t + (a.b - a.t) * 0.1),
+      ];
+      elRest = [(a.l + a.r) * 0.5, a.t + (a.b - a.t) * 0.5];
+      wrRest = [isLeft ? a.l + (a.r - a.l) * 0.25 : a.l + (a.r - a.l) * 0.75, a.t + (a.b - a.t) * 0.85];
+    }
+
+    const shWorld = evalBody(shRest[0], shRest[1], true);
+    const thetaUpper = thetaRib * 0.3 + ((-sideSign * bow * 1.4 + tX * 1.2) * Math.PI) / 180.0;
+    const elWorld = applyRigidBone2D(elRest[0], elRest[1], shRest[0], shRest[1], shWorld[0], shWorld[1], thetaUpper, aspect);
+    const thetaFore = thetaUpper - thetaRib * 0.15 + ((-sideSign * bow * 1.8) * Math.PI) / 180.0;
+    const wrWorld = applyRigidBone2D(wrRest[0], wrRest[1], elRest[0], elRest[1], elWorld[0], elWorld[1], thetaFore, aspect);
+    const thetaHand = thetaFore + ((-sideSign * bow * 0.6) * Math.PI) / 180.0;
+
+    return { shRest, elRest, wrRest, shWorld, elWorld, wrWorld, thetaUpper, thetaFore, thetaHand };
+  };
+
+  return {
+    cx,
+    shoulderY,
+    bustY,
+    waistJointY,
+    ribcageBottomY,
+    pelvisTopY,
+    ankleY,
+    torsoRx,
+    tX,
+    tZ,
+    bow,
+    leanBack,
+    inhale,
+    thetaRib,
+    evalBody,
+    armL: solveArmSide(true),
+    armR: solveArmSide(false),
+  };
+}
+
+/**
  * Compute tight alpha bounding box and non-empty cell occupancy so the ArtMesh
  * hugs painted Live2D parts tightly (making deformation & wireframe display crisp).
  */
@@ -623,6 +826,12 @@ export class Live2DWebGLRenderer {
     const ax = params.angleX / 30.0;
     const ay = params.angleY / 30.0;
     const headCage = buildHeadWarpCage(model.landmarks, ax, ay, 0.62);
+    const bodySkel = buildFrameBodySkeleton(
+      model,
+      (pt) => this.partCache.get(`${pt.id}::${pt.imageUrl}`)?.bounds ?? pt.bounds,
+      params,
+      aspect
+    );
 
     const sortedParts = [...model.parts].sort((a, b) => a.zIndex - b.zIndex);
     let blushDrawn = false;
@@ -631,7 +840,7 @@ export class Live2DWebGLRenderer {
       const shouldDrawBlush =
         model.createdWith === 'local-smart' ? params.cheekBlush > 0.25 : params.cheekBlush > 0.02;
       if (!blushDrawn && part.zIndex > 45 && shouldDrawBlush) {
-        this.drawCheekBlush(model.landmarks, params, physics, headCage, aspect);
+        this.drawCheekBlush(model.landmarks, params, physics, headCage, bodySkel, aspect);
         blushDrawn = true;
       }
 
@@ -648,6 +857,7 @@ export class Live2DWebGLRenderer {
         params,
         physics,
         headCage,
+        bodySkel,
         aspect
       );
       if (partOpacity <= 0.004) continue;
@@ -716,12 +926,12 @@ export class Live2DWebGLRenderer {
     const shouldDrawBlushEnd =
       model.createdWith === 'local-smart' ? params.cheekBlush > 0.25 : params.cheekBlush > 0.02;
     if (!blushDrawn && shouldDrawBlushEnd) {
-      this.drawCheekBlush(model.landmarks, params, physics, headCage, aspect);
+      this.drawCheekBlush(model.landmarks, params, physics, headCage, bodySkel, aspect);
     }
   }
 
   /**
-   * Core Live2D ArtMesh vertex deformer (Atelier Gaze-First + Unified 3x3 Warp Cage).
+   * Core Live2D ArtMesh vertex deformer (Unified 3x3 Head Cage + True FK Rigid Body & Limb Skeleton).
    */
   private computePartDeformation(
     gpu: LoadedPartGPU,
@@ -730,6 +940,7 @@ export class Live2DWebGLRenderer {
     p: RigParams,
     phys: PhysicsState,
     headCage: HeadWarpCage,
+    bodySkel: FrameBodySkeleton,
     aspect: number
   ): { opacity: number; maskOffset: [number, number] } {
     const base = gpu.basePos;
@@ -740,18 +951,10 @@ export class Live2DWebGLRenderer {
     const ax = p.angleX / 30.0;
     const ay = p.angleY / 30.0;
     const azRad = ((p.angleZ * Math.PI) / 180.0) * 0.78;
-    const bodyX = p.bodyAngleX / 10.0;
-    const rawBodyY = p.bodyAngleY ?? 0;
-    const bodyY = rawBodyY >= 0 ? Math.min(1, rawBodyY / 10.0) : Math.max(-1, rawBodyY / 15.0);
-    const bodyBow = Math.max(0, -bodyY);
-    const bodyBackLean = Math.max(0, bodyY);
-    const bodyZRad = ((p.bodyAngleZ / 10.0) * (4.2 * Math.PI)) / 180.0;
 
     const headBlend = part.followHead;
     const sinH = Math.sin(azRad * headBlend);
     const cosH = Math.cos(azRad * headBlend);
-    const sinB = Math.sin(bodyZRad);
-    const cosB = Math.cos(bodyZRad);
 
     let hairAngle = 0;
     let isSkirt = false;
@@ -938,71 +1141,135 @@ export class Live2DWebGLRenderer {
         y = ry;
       }
 
-      // 4) Body Breathing, Bust Physics, Soft Neck-Spline Follow
-      const torsoWeight = smoothstep(lm.headPivot.y - 0.04, lm.headPivot.y + 0.12, uy);
-      if (part.role === 'body') {
-        const ndx = (ux - lm.headPivot.x) / neckRadiusX;
-        const ndy = (uy - (lm.headPivot.y - neckRadiusY * 0.15)) / neckRadiusY;
-        const nDist2 = ndx * ndx + ndy * ndy;
-        if (nDist2 < 2.6 && uy < lm.headPivot.y + neckRadiusY * 0.65) {
-          const neckInf =
-            Math.exp(-nDist2 * 1.35) *
-            smoothstep(lm.headPivot.y + neckRadiusY * 0.6, lm.headPivot.y - neckRadiusY * 0.35, uy);
-          x += ax * 0.009 * headScale * neckInf * 0.65;
-          y -= ay * 0.007 * headScale * neckInf * 0.65;
+      // 4) Forward-Kinematics (FK) Rigid Limb & Torso Skeletal Hierarchy (四肢与躯干刚性骨骼规范)
+      const role = part.role;
+      if (headBlend <= 0.001 && (role === 'leg_l' || role === 'leg_r')) {
+        // Rigid Left/Right Leg Bone: 100% stationary isometric leg bone anchored at pelvis (0% squash, 0% bend)
+        x = ux;
+        y = uy;
+      } else if (
+        headBlend <= 0.001 &&
+        (role === 'arm_upper_l' || role === 'arm_forearm_l' || role === 'hand_l' ||
+         role === 'arm_upper_r' || role === 'arm_forearm_r' || role === 'hand_r')
+      ) {
+        const isLeftArm = role.endsWith('_l');
+        const fk = isLeftArm ? bodySkel.armL : bodySkel.armR;
+        if (fk) {
+          if (role === 'arm_upper_l' || role === 'arm_upper_r') {
+            [x, y] = applyRigidBone2D(ux, uy, fk.shRest[0], fk.shRest[1], fk.shWorld[0], fk.shWorld[1], fk.thetaUpper, aspect);
+          } else if (role === 'arm_forearm_l' || role === 'arm_forearm_r') {
+            [x, y] = applyRigidBone2D(ux, uy, fk.elRest[0], fk.elRest[1], fk.elWorld[0], fk.elWorld[1], fk.thetaFore, aspect);
+          } else {
+            [x, y] = applyRigidBone2D(ux, uy, fk.wrRest[0], fk.wrRest[1], fk.wrWorld[0], fk.wrWorld[1], fk.thetaHand, aspect);
+          }
         }
-
-        const bx = (ux - lm.bustCenter.x) / Math.max(0.06, lm.bustCenter.w * 0.65);
-        const by = (uy - lm.bustCenter.y) / Math.max(0.06, lm.bustCenter.h * 0.65);
-        const bDist2 = bx * bx + by * by;
-        if (bDist2 < 2.8) {
-          const bInf = Math.exp(-bDist2 * 1.45);
-          x += phys.bust.offsetX * 0.08 * bInf;
-          y += phys.bust.offsetY * 0.095 * bInf;
+      } else if (headBlend <= 0.001 && !part.rigid && (role === 'arm_l' || role === 'arm_r')) {
+        const fk = role === 'arm_l' ? bodySkel.armL : bodySkel.armR;
+        if (fk) {
+          const wFore = smoothstep(fk.elRest[1] - 0.018, fk.elRest[1] + 0.018, uy);
+          const [uxOut, uyOut] = applyRigidBone2D(ux, uy, fk.shRest[0], fk.shRest[1], fk.shWorld[0], fk.shWorld[1], fk.thetaUpper, aspect);
+          if (wFore <= 1e-4) {
+            x = uxOut;
+            y = uyOut;
+          } else {
+            const [fxOut, fyOut] = applyRigidBone2D(ux, uy, fk.elRest[0], fk.elRest[1], fk.elWorld[0], fk.elWorld[1], fk.thetaFore, aspect);
+            x = uxOut + (fxOut - uxOut) * wFore;
+            y = uyOut + (fyOut - uyOut) * wFore;
+          }
         }
-        x += (ux - 0.5) * p.breath * 0.015 * torsoWeight;
-        y -= p.breath * 0.0085 * torsoWeight;
+      } else if (headBlend <= 0.001 && part.rigid) {
+        // Rigid Torso Ornament (brooch, waist buckle, medallion): pure 2D Euclidean rigid bone welded to host anchor!
+        const ax0 = part.pivot.x;
+        const ay0 = part.pivot.y;
+        const isChestLevel = ay0 < bodySkel.waistJointY - 0.015;
+        const outerFollow =
+          smoothstep(bodySkel.shoulderY + 0.035, bodySkel.bustY + 0.05, ay0) *
+          (1.0 - smoothstep(bodySkel.pelvisTopY + 0.05, bodySkel.ankleY, ay0));
+        const skirtFollow =
+          smoothstep(bodySkel.waistJointY, bodySkel.pelvisTopY + 0.08, ay0) *
+          (1.0 - smoothstep(bodySkel.ankleY - 0.04, bodySkel.ankleY + 0.04, ay0));
+        const hostX = isChestLevel
+          ? ax0 + bodySkel.tX * bodySkel.torsoRx * 0.026 * outerFollow + bodySkel.tZ * 0.002 * outerFollow
+          : ax0 +
+            bodySkel.tX * bodySkel.torsoRx * 0.025 * skirtFollow +
+            (ax0 - bodySkel.cx) * 0.014 * bodySkel.bow * skirtFollow +
+            bodySkel.tZ * 0.0025 * skirtFollow;
+        const hostY = isChestLevel
+          ? ay0 + bodySkel.bow * 0.003 * outerFollow
+          : ay0 + bodySkel.bow * 0.004 * skirtFollow;
+        const eps = 0.02;
+        const [anchorX, anchorY] = bodySkel.evalBody(hostX, hostY, true);
+        const [pRx, pRy] = bodySkel.evalBody(hostX + eps, hostY, true);
+        const [pLx, pLy] = bodySkel.evalBody(hostX - eps, hostY, true);
+        const tx = ((pRx - pLx) / (2 * eps)) * aspect;
+        const ty = (pRy - pLy) / (2 * eps);
+        const theta = Math.max(-0.2, Math.min(0.2, Math.atan2(ty, tx)));
+        [x, y] = applyRigidBone2D(ux, uy, ax0, ay0, anchorX, anchorY, theta, aspect);
       } else {
-        y -= p.breath * 0.0075;
-      }
+        // Soft Neck Plug, Legacy Single-Piece Body, Garments, and Head-Following Meshes (mounted on Rigid Ribcage Bone)
+        if (role === 'neck') {
+          const neckY = lm.headPivot.y - Ry * 0.16;
+          const upperFollow = 1.0 - smoothstep(neckY - 0.1 * Ry, bodySkel.bustY, uy);
+          const rollRad = ((p.angleZ / 30.0) * (10.0 * Math.PI) / 180.0) * upperFollow;
+          const [nx, ny] = applyRigidBone2D(x, y, lm.headPivot.x, neckY, lm.headPivot.x, neckY, rollRad, aspect);
+          x = nx + ax * 0.14 * Rx * upperFollow;
+          y = ny + (ay >= 0 ? -0.02 * ay : 0.05 * -ay) * Ry * upperFollow;
+        } else if (role === 'body') {
+          const ndx = (ux - lm.headPivot.x) / neckRadiusX;
+          const ndy = (uy - (lm.headPivot.y - neckRadiusY * 0.15)) / neckRadiusY;
+          const nDist2 = ndx * ndx + ndy * ndy;
+          if (nDist2 < 2.6 && uy < lm.headPivot.y + neckRadiusY * 0.65) {
+            const neckInf =
+              Math.exp(-nDist2 * 1.35) *
+              smoothstep(lm.headPivot.y + neckRadiusY * 0.6, lm.headPivot.y - neckRadiusY * 0.35, uy);
+            x += ax * 0.009 * headScale * neckInf * 0.65;
+            y -= ay * 0.007 * headScale * neckInf * 0.65;
+          }
+          const bx = (ux - lm.bustCenter.x) / Math.max(0.06, lm.bustCenter.w * 0.65);
+          const by = (uy - lm.bustCenter.y) / Math.max(0.06, lm.bustCenter.h * 0.65);
+          const bDist2 = bx * bx + by * by;
+          if (bDist2 < 2.8) {
+            const bInf = Math.exp(-bDist2 * 1.45);
+            x += phys.bust.offsetX * 0.08 * bInf;
+            y += phys.bust.offsetY * 0.095 * bInf;
+          }
+        } else if (headBlend <= 0.001) {
+          // Coherent 2.5D Garment Sub-Parallax welded to the Rigid Ribcage Bone
+          if (role === 'skirt_back') {
+            const backDepth =
+              smoothstep(bodySkel.shoulderY + 0.03, bodySkel.bustY + 0.04, uy) *
+              (1.0 - smoothstep(bodySkel.ribcageBottomY, bodySkel.pelvisTopY, uy));
+            x -= bodySkel.tX * bodySkel.torsoRx * 0.025 * backDepth;
+            y -= bodySkel.bow * 0.003 * backDepth;
+          } else if (role === 'outfit_inner') {
+            const chestH = Math.max(0.06, bodySkel.waistJointY - bodySkel.shoulderY);
+            const shoulderLock = smoothstep(bodySkel.shoulderY + 0.015, bodySkel.shoulderY + chestH * 0.35, uy);
+            const hemLock = smoothstep(bodySkel.bustY + chestH * 0.2, bodySkel.waistJointY + 0.01, uy);
+            const chestCore = Math.exp(-(((uy - bodySkel.bustY) / (chestH * 0.75)) ** 2));
+            const parallaxEnv = chestCore * shoulderLock * (1.0 - 0.9 * hemLock);
+            const stress = Math.min(1.0, Math.abs(bodySkel.tX) * 0.7 + bodySkel.bow * 0.8);
+            const seamBleed = hemLock * stress;
+            x += bodySkel.tX * bodySkel.torsoRx * 0.024 * parallaxEnv + (x - bodySkel.cx) * (0.01 * seamBleed);
+            y += bodySkel.bow * 0.003 * parallaxEnv + 0.002 * seamBleed;
+          } else if (role === 'outfit_outer') {
+            const outerFollow =
+              smoothstep(bodySkel.shoulderY + 0.035, bodySkel.bustY + 0.05, uy) *
+              (1.0 - smoothstep(bodySkel.pelvisTopY + 0.05, bodySkel.ankleY, uy));
+            x += bodySkel.tX * bodySkel.torsoRx * 0.026 * outerFollow + bodySkel.tZ * 0.002 * outerFollow;
+            y += bodySkel.bow * 0.003 * outerFollow;
+          } else if (role === 'skirt_front') {
+            const hemWeight =
+              smoothstep(bodySkel.waistJointY, bodySkel.pelvisTopY + 0.08, uy) *
+              (1.0 - smoothstep(bodySkel.ankleY - 0.04, bodySkel.ankleY + 0.04, uy));
+            x +=
+              bodySkel.tX * bodySkel.torsoRx * 0.025 * hemWeight +
+              (x - bodySkel.cx) * 0.014 * bodySkel.bow * hemWeight +
+              bodySkel.tZ * 0.0025 * hemWeight;
+            y += bodySkel.bow * 0.004 * hemWeight;
+          }
+        }
 
-      // 5) Anatomical Commercial Body XYZ (calibrated to Aiduo 3.0: zero leg bend, in-place ribcage turn, smooth bow)
-      {
-        const spineX = lm.headPivot.x;
-        const shoulderY = lm.headPivot.y + Math.max(0.025, Ry * 0.45);
-        const waistY = lm.bustCenter.y + Math.max(0.055, lm.bustCenter.h * 0.68);
-        const bendPivotY = Math.min(0.92, Math.max(shoulderY + 0.1, waistY + Math.max(0.035, lm.bustCenter.h * 0.35)));
-        const ankleY = Math.min(0.97, Math.max(bendPivotY + 0.14, bendPivotY + lm.bustCenter.h * 2.4));
-        // upperZ hits 0.000 strictly AT bendPivotY so pelvis/thighs/legs never bend into S-curves!
-        const upperZ = 1.0 - smoothstep(shoulderY, bendPivotY, uy);
-        const ribcageBell =
-          smoothstep(lm.headPivot.y - 0.005, shoulderY + 0.03, uy) *
-          (1.0 - smoothstep(waistY - 0.01, bendPivotY, uy));
-        const verticalCushion = 1.0 - smoothstep(waistY, ankleY, uy);
-        const torsoRx = Math.max(lm.bustCenter.w * 0.6, Rx * 1.45, 0.075);
-        const bodyFaceWY = 2 * Rx * aspect;
-        const bendAngle = bodyZRad * upperZ;
-        const cB = Math.cos(bendAngle);
-        const sB = Math.sin(bendAngle);
-        const depthFactor =
-          part.role === 'skirt_back'
-            ? -0.025
-            : part.role === 'outfit_outer' || part.rigid
-            ? 0.028
-            : part.role === 'outfit_inner'
-            ? 0.022
-            : 0;
-        const bowDrop = bodyBow * Math.max(0.026, bodyFaceWY * 0.34);
-        const backLift = bodyBackLean * Math.max(0.014, bodyFaceWY * 0.16);
-        let tx =
-          x +
-          bodyX * torsoRx * ((0.12 + depthFactor) * ribcageBell + 0.025 * upperZ) -
-          Math.abs(bodyX) * (x - spineX) * 0.028 * ribcageBell;
-        const ty = y + (bowDrop - backLift) * verticalCushion + bodyBow * 0.006 * ribcageBell;
-        tx += (tx - spineX) * ((0.02 * bodyBow - 0.012 * bodyBackLean) * ribcageBell);
-        const [bx, by] = rotateIsotropic(tx, ty, spineX, bendPivotY, cB, sB, aspect);
-        x = bx;
-        y = by;
+        [x, y] = bodySkel.evalBody(x, y, headBlend <= 0.001);
       }
 
       // 6) Click Bounce ("ぴょん") global hop & elastic stretch
@@ -1024,15 +1291,13 @@ export class Live2DWebGLRenderer {
     p: RigParams,
     phys: PhysicsState,
     headCage: HeadWarpCage,
+    bodySkel: FrameBodySkeleton,
     aspect: number
   ): void {
     const gl = this.gl;
     const azRad = ((p.angleZ * Math.PI) / 180.0) * 0.78;
-    const bodyZRad = ((p.bodyAngleZ * Math.PI) / 180.0) * 0.52;
     const cosH = Math.cos(azRad);
     const sinH = Math.sin(azRad);
-    const cosB = Math.cos(bodyZRad);
-    const sinB = Math.sin(bodyZRad);
 
     const cheeks = [lm.leftCheek, lm.rightCheek];
     const rx = Math.max(0.015, Math.min(0.052, lm.faceRadius.rx * 0.29));
@@ -1050,6 +1315,8 @@ export class Live2DWebGLRenderer {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.blushIdxBuf);
 
     const cageDelta: [number, number] = [0, 0];
+    const bounceY = phys.bounce.offsetY * 0.042;
+    const bounceSquash = 1.0 + phys.bounce.offsetY * 0.032;
 
     for (const c of cheeks) {
       evalHeadWarpCage(headCage, c.x, c.y, cageDelta);
@@ -1057,12 +1324,9 @@ export class Live2DWebGLRenderer {
       let cy = c.y + cageDelta[1];
 
       const [rxH, ryH] = rotateIsotropic(cx, cy, lm.headPivot.x, lm.headPivot.y, cosH, sinH, aspect);
-      cx = rxH;
-      cy = ryH - p.breath * 0.0075;
-
-      const [bx, by] = rotateIsotropic(cx, cy, 0.5, 0.98, cosB, sinB, aspect);
-      cx = bx + (p.bodyAngleX / 10.0) * 0.036 * (1 - cy);
-      cy = by + phys.bounce.offsetY * 0.042;
+      const [bx, by] = bodySkel.evalBody(rxH, ryH, false);
+      cx = bx;
+      cy = 0.98 + (by - 0.98) * bounceSquash + bounceY;
 
       const quad = new Float32Array([
         cx - rx, cy - ry,

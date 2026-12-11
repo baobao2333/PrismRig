@@ -20,6 +20,8 @@ export interface RigQaStats {
   flippedTriangles: number;
   maxLegHorizDriftPx: number;
   maxShoulderSlipPx: number;
+  maxLimbStrainPct: number;
+  limbBoneCount: number;
   rigidWarpCount: number;
   toggleParams: string[];
 }
@@ -208,6 +210,12 @@ function renderRigCell(
   const canvasW = rig.width;
   const canvasH = rig.height;
   const sc = 2 / Math.max(canvasW, canvasH);
+  // Strict isotropic 1:1 pixel aspect fit inside (outW, outH) so non-square portraits never squash!
+  const cropPxW = Math.max(1, (crop.x1 - crop.x0) * canvasW);
+  const cropPxH = Math.max(1, (crop.y1 - crop.y0) * canvasH);
+  const fitScale = Math.min(outW / cropPxW, outH / cropPxH);
+  const padX = (outW - cropPxW * fitScale) * 0.5;
+  const padY = (outH - cropPxH * fitScale) * 0.5;
   const items = rig.meshes
     .map((m, mi) => {
       const op = evalSc(m.axes, m.opacity, params, 1);
@@ -219,8 +227,8 @@ function renderRigCell(
         const [wx, wy] = mapChain(rig.warps, grids, m.parent, lp[v * 2], lp[v * 2 + 1]);
         const nx = wx / (canvasW * sc) + 0.5;
         const ny = wy / (canvasH * sc) + 0.5;
-        sx[v] = ((nx - crop.x0) / (crop.x1 - crop.x0)) * outW;
-        sy[v] = ((ny - crop.y0) / (crop.y1 - crop.y0)) * outH;
+        sx[v] = padX + (nx - crop.x0) * canvasW * fitScale;
+        sy[v] = padY + (ny - crop.y0) * canvasH * fitScale;
       }
       return { m, mi, op, ord, sx, sy };
     })
@@ -324,16 +332,30 @@ function countFlippedTriangles(
   bendPivotY: number,
   shoulderY: number,
   cxNorm: number
-): { combos: number; flipped: number; maxLegHorizDriftPx: number; maxShoulderSlipPx: number } {
+): {
+  combos: number;
+  flipped: number;
+  maxLegHorizDriftPx: number;
+  maxShoulderSlipPx: number;
+  maxLimbStrainPct: number;
+} {
   const baseGrids = rig.warps.map((w) => evalGeo(w.axes, w.frames, {}));
-  const bodyMeshes = rig.meshes.filter((m) => /(body|skirt|neck|arm|outfit|accessory)/i.test(m.id));
+  const limbWarpRe = /^Warp(ArmUpper|ArmForearm|Hand|Leg)(L|R)$/;
+  const bodyMeshes = rig.meshes.filter(
+    (m) =>
+      /(body|skirt|neck|arm|hand|leg|outfit|accessory)/i.test(m.id) ||
+      (m.parent >= 0 && limbWarpRe.test(rig.warps[m.parent]?.id ?? ''))
+  );
   const canvasW = rig.width;
   const canvasH = rig.height;
   const sc = 2 / Math.max(canvasW, canvasH);
   const legThresholdPx = (bendPivotY + 0.015) * canvasH;
 
-  // Cache rest-pose triangle signed areas & vertex positions
+  // Cache rest-pose triangle signed areas, bone edges, & vertex positions
   const restData = bodyMeshes.map((m) => {
+    const parentId = m.parent >= 0 ? rig.warps[m.parent]?.id ?? '' : '';
+    const isLimbBone = limbWarpRe.test(parentId);
+    const isLegBone = /^WarpLeg(L|R)$/.test(parentId);
     const lp0 = evalGeo(m.axes, m.frames, {});
     const n = lp0.length / 2;
     const x0 = new Float32Array(n);
@@ -344,11 +366,18 @@ function countFlippedTriangles(
       y0[v] = (wy / (canvasH * sc) + 0.5) * canvasH;
     }
     const areas = new Float32Array(m.indices.length / 3);
+    const boneEdges: Array<[number, number, number]> = [];
     for (let t = 0; t < m.indices.length; t += 3) {
       const a = m.indices[t], b = m.indices[t + 1], c = m.indices[t + 2];
       areas[t / 3] = (x0[b] - x0[a]) * (y0[c] - y0[a]) - (y0[b] - y0[a]) * (x0[c] - x0[a]);
+      if (isLimbBone) {
+        for (const [u, v] of [[a, b], [b, c], [c, a]] as const) {
+          const d0 = Math.hypot(x0[v] - x0[u], y0[v] - y0[u]);
+          if (d0 >= 2.0) boneEdges.push([u, v, d0]);
+        }
+      }
     }
-    return { x0, y0, areas, isBaseBody: /body(_base)?$/i.test(m.id) };
+    return { x0, y0, areas, boneEdges, isLimbBone, isLegBone, isBaseBody: /body(_base|_rear|_front)?$/i.test(m.id) };
   });
 
   const bodyWarpIdx = rig.warps.findIndex((w) => w.id === 'WarpBody');
@@ -358,6 +387,7 @@ function countFlippedTriangles(
   let flipped = 0;
   let maxLegHorizDriftPx = 0;
   let maxShoulderSlipPx = 0;
+  let maxLimbStrainPct = 0;
   const xs = [-10, 0, 10];
   const ys = [-15, -10, 0, 10];
   for (const z of [10, -10]) {
@@ -387,9 +417,17 @@ function countFlippedTriangles(
                 const [wx, wy] = mapChain(rig.warps, grids, m.parent, lp[v * 2], lp[v * 2 + 1]);
                 x1[v] = (wx / (canvasW * sc) + 0.5) * canvasW;
                 y1[v] = (wy / (canvasH * sc) + 0.5) * canvasH;
-                if (rd.isBaseBody && rd.y0[v] >= legThresholdPx) {
+                if (rd.isLegBone || (rd.isBaseBody && rd.y0[v] >= legThresholdPx)) {
                   const legDx = Math.abs(x1[v] - rd.x0[v]);
                   if (legDx > maxLegHorizDriftPx) maxLegHorizDriftPx = legDx;
+                }
+              }
+              if (rd.isLimbBone) {
+                for (let ei = 0; ei < rd.boneEdges.length; ei++) {
+                  const [u, v, d0] = rd.boneEdges[ei];
+                  const d1 = Math.hypot(x1[v] - x1[u], y1[v] - y1[u]);
+                  const strainPct = Math.abs(d1 / d0 - 1) * 100;
+                  if (strainPct > maxLimbStrainPct) maxLimbStrainPct = strainPct;
                 }
               }
               const rA = rd.areas;
@@ -409,6 +447,7 @@ function countFlippedTriangles(
     flipped,
     maxLegHorizDriftPx: +maxLegHorizDriftPx.toFixed(2),
     maxShoulderSlipPx: +maxShoulderSlipPx.toFixed(2),
+    maxLimbStrainPct: +maxLimbStrainPct.toFixed(3),
   };
 }
 
@@ -433,15 +472,17 @@ export function generateRigQaAudit(
 
   const shoulderY = lm.headPivot.y + Math.max(0.025, lm.faceRadius.ry * 0.45);
   const waistY = lm.bustCenter.y + Math.max(0.055, lm.bustCenter.h * 0.68);
-  const bendPivotY = Math.min(0.92, Math.max(shoulderY + 0.1, waistY + Math.max(0.035, lm.bustCenter.h * 0.35)));
-  const { combos, flipped, maxLegHorizDriftPx, maxShoulderSlipPx } = countFlippedTriangles(
+  const lumbarHalf = Math.max(0.022, lm.bustCenter.h * 0.24);
+  const ribcageBottomY = Math.max(shoulderY + 0.035, waistY - lumbarHalf);
+  const pelvisTopY = Math.min(0.92, Math.max(ribcageBottomY + 0.04, waistY + lumbarHalf));
+  const { combos, flipped, maxLegHorizDriftPx, maxShoulderSlipPx, maxLimbStrainPct } = countFlippedTriangles(
     rig,
-    bendPivotY,
+    pelvisTopY,
     shoulderY,
     lm.headPivot.x
   );
 
-  // Auto-frame crops from landmarks
+  // Auto-frame crops from landmarks (seamCrop spans full upper-body & arms/hands so limb bone rigidity is visible!)
   const bodyCrop = {
     x0: Math.max(0, lm.headCenter.x - Math.max(0.28, lm.bustCenter.w * 2.0)),
     x1: Math.min(1, lm.headCenter.x + Math.max(0.28, lm.bustCenter.w * 2.0)),
@@ -449,10 +490,10 @@ export function generateRigQaAudit(
     y1: Math.min(1, Math.max(0.86, lm.bustCenter.y + lm.bustCenter.h * 4.2)),
   };
   const seamCrop = {
-    x0: Math.max(0, lm.bustCenter.x - Math.max(0.22, lm.bustCenter.w * 1.55)),
-    x1: Math.min(1, lm.bustCenter.x + Math.max(0.22, lm.bustCenter.w * 1.55)),
+    x0: Math.max(0, lm.bustCenter.x - Math.max(0.26, lm.bustCenter.w * 1.95)),
+    x1: Math.min(1, lm.bustCenter.x + Math.max(0.26, lm.bustCenter.w * 1.95)),
     y0: Math.max(0, lm.headPivot.y - lm.faceRadius.ry * 0.25),
-    y1: Math.min(1, lm.bustCenter.y + Math.max(0.26, lm.bustCenter.h * 2.65)),
+    y1: Math.min(1, lm.bustCenter.y + Math.max(0.28, lm.bustCenter.h * 2.75)),
   };
   const headCrop = {
     x0: Math.max(0, lm.headCenter.x - Math.max(0.18, lm.faceRadius.rx * 2.65)),
@@ -461,8 +502,8 @@ export function generateRigQaAudit(
     y1: Math.min(1, lm.headPivot.y + Math.max(0.10, lm.faceRadius.ry * 1.65)),
   };
 
-  // 1) 12-Node Body XYZ Grid (3x4 = 780x1040)
-  const cw = 260, ch = 260;
+  // 1) 12-Node Body XYZ Grid (3x4 = 780x1360, aspect-true portrait cells)
+  const cw = 260, ch = 340;
   const gW = cw * 3, gH = ch * 4;
   const gridRgba = new Uint8ClampedArray(gW * gH * 4);
   for (let i = 0; i < gridRgba.length; i += 4) {
@@ -538,6 +579,8 @@ export function generateRigQaAudit(
       flippedTriangles: flipped,
       maxLegHorizDriftPx,
       maxShoulderSlipPx,
+      maxLimbStrainPct,
+      limbBoneCount: rig.warps.filter((w) => /^Warp(ArmUpper|ArmForearm|Hand|Leg)(L|R)$/.test(w.id)).length,
       rigidWarpCount: rig.warps.filter((w) => w.id.startsWith('WarpBodyRigid')).length,
       toggleParams,
     },
