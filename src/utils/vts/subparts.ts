@@ -2015,7 +2015,7 @@ function synthesizeOccipitalCrownDome(
   const ry = Math.max(12, lm.faceRadius.ry * height);
 
   const scanTop = Math.max(2, Math.round(cy - 1.95 * ry));
-  const scanBot = Math.min(height - 3, Math.round(cy + 0.35 * ry));
+  const scanBot = Math.min(height - 3, Math.round(cy + 0.52 * ry));
   let envTop = height;
   const rowLeft = new Int32Array(height).fill(width);
   const rowRight = new Int32Array(height).fill(-1);
@@ -2033,7 +2033,7 @@ function synthesizeOccipitalCrownDome(
         }
       }
     }
-    if (rHit > lHit + 8) {
+    if (rHit - lHit >= Math.max(16, Math.round(0.45 * rx))) {
       if (y < envTop) envTop = y;
       rowLeft[y] = lHit;
       rowRight[y] = rHit;
@@ -2078,12 +2078,13 @@ function synthesizeOccipitalCrownDome(
     lineB = Math.round(baseB * 0.58);
   }
 
-  // True round human cranium sphere (tapers smoothly inward below temple/ear, NEVER flaring out like a kerchief!)
-  const domeTop = envTop + 2;
-  const domeBot = Math.min(scanBot, Math.round(cy + 0.28 * ry));
-  const domeCy = domeTop + (domeBot - domeTop) * 0.50;
-  const domeRy = Math.max(12, (domeBot - domeTop) * 0.50);
-  const domeRx = rx * 1.18;
+  // True round human cranium sphere (inset below main hair crown so narrow ahoge wisps or top parting never double-contour,
+  // and tapering smoothly behind lower cheek/nape so zero mid-ear corner notch ever appears on left/right turns!)
+  const domeTop = envTop + Math.max(4, Math.round(0.05 * ry));
+  const domeBot = Math.min(scanBot, Math.round(cy + 0.48 * ry));
+  const domeCy = domeTop + (domeBot - domeTop) * 0.46;
+  const domeRy = Math.max(12, (domeBot - domeTop) * 0.54);
+  const domeRx = rx * 1.14;
 
   const rgba = createBlank(width, height);
   let written = 0;
@@ -2236,7 +2237,10 @@ export function expandVolumetricSubparts(
     }
   }
 
-  const occipitalDome = synthesizeOccipitalCrownDome(parts, width, height, lm);
+  const alreadySplitCrown = Array.from(frontReplaced.values()).some((arr) =>
+    arr.some((p) => p.role === 'hair_crown')
+  );
+  const occipitalDome = alreadySplitCrown ? null : synthesizeOccipitalCrownDome(parts, width, height, lm);
   const expanded: CubismPartSource[] = [];
   let occipitalInserted = false;
   for (const part of parts) {

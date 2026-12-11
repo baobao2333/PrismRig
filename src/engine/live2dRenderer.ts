@@ -176,7 +176,7 @@ function buildHeadWarpCage(
   const dy = new Float32Array(9);
 
   const rowYawScale = [0.68, 1.0, 0.88];
-  const rowPitchWidth = [-0.025, 0.0, 0.032];
+  const rowPitchWidth = [-0.006, 0.0, 0.008];
 
   for (let row = 0; row < 3; row++) {
     const yawW = rowYawScale[row];
@@ -195,13 +195,13 @@ function buildHeadWarpCage(
       const pitchTaperX = colNorm * ey * rowPitchWidth[row] * Rx;
       let shiftY = 0;
       if (ey >= 0) {
-        // Look-Up (Aiduo 3.0 ground truth): top rim dips back slightly (+0.03*faceWY) while center chin (row=2,col=1) lifts -0.24*faceWY!
-        const rowLift = row === 0 ? -0.032 : row === 1 ? 0.145 : col === 1 ? 0.240 : 0.185;
+        // Constant-volume 3D sphere Look-Up: entire skull lifts UP together (-0.09..-0.12*faceWY), flattening only pointed center chin (ZERO squash!)
+        const rowLift = row === 0 ? 0.124 : row === 1 ? 0.142 : col === 1 ? 0.168 : 0.136;
         shiftY = -ey * rowLift * faceWY * liftGain;
       } else {
-        // Look-Down (Aiduo 3.0 ground truth): features (row=1) roll strongly down (+0.32*faceWY) inside compact skull (+0.20*faceWY)!
+        // Constant-volume 3D sphere Look-Down: entire skull lowers DOWN together (+0.16*faceWY, ZERO vertical stretch & ZERO squash!)
         const down = -ey;
-        const rowDrop = row === 0 ? 0.195 : row === 1 ? 0.325 : 0.188;
+        const rowDrop = row === 0 ? 0.222 : row === 1 ? 0.232 : 0.208;
         shiftY = down * rowDrop * faceWY * dropGain;
       }
 
@@ -1330,32 +1330,35 @@ export class Live2DWebGLRenderer {
 
         const microScale = 0.55 * turnGain;
         if (part.role === 'hair_crown') {
-          // 3D Occipital Cranium (`后脑勺`): counter-rotates opposite to face on BOTH AngleX and AngleY!
+          // 3D Occipital Cranium (`后脑勺`): top apex tracks headCage north pole (zero double-crown hump!), trailing rear flank counter-rotates!
           const uSigned = ((ux - lm.headCenter.x) / Math.max(0.02, Rx)) * (ax >= 0 ? 1 : -1);
           const occW = smoothstep(0.15, -0.65, uSigned);
-          x -= ax * 0.26 * Rx * cornerDamp * turnGain * occW * headBlend;
-          y += (ay >= 0 ? ay * 0.14 * liftGain : ay * 0.16 * dropGain) * Ry * cornerDamp * (0.35 + 0.65 * occW) * headBlend;
+          const domeMeridian = smoothstep(lm.headCenter.y - 1.45 * Ry, lm.headCenter.y + 0.05 * Ry, uy);
+          x -= ax * 0.24 * Rx * cornerDamp * turnGain * occW * headBlend;
+          y += (ay >= 0 ? ay * 0.045 * liftGain : ay * 0.045 * dropGain) * Ry * cornerDamp * occW * domeMeridian * headBlend;
         } else if (part.role === 'front_hair' || part.role === 'headpiece' || part.role === 'hairpin' || part.role === 'accessory') {
           const domeMeridian = smoothstep(lm.headCenter.y - 1.45 * Ry, lm.headCenter.y - 0.30 * Ry, uy);
+          const lowerTaper = smoothstep(lm.headPivot.y - 0.10 * Ry, lm.headPivot.y + 1.60 * Ry, uy);
           x += ax * (0.012 + 0.036 * domeMeridian) * Rx * cornerDamp * microScale * headBlend;
-          y += (ay >= 0 ? -ay * 0.045 * liftGain : -ay * 0.085 * dropGain) * Ry * domeMeridian * headBlend;
+          y += (ay >= 0 ? -ay * 0.014 * liftGain : -ay * 0.016 * dropGain) * Ry * (domeMeridian - lowerTaper) * headBlend;
         } else if (part.role === 'back_hair') {
           const upperWeight = smoothstep(lm.headPivot.y + 0.35, lm.headCenter.y - 0.02, uy);
+          const belowCrown = smoothstep(lm.headCenter.y - 1.35 * Ry, lm.headCenter.y - 0.25 * Ry, uy);
           x -= ax * 0.24 * Rx * cornerDamp * microScale * (0.28 + 0.72 * upperWeight);
-          // 3D Occipital Counter-Pitch: rear hair drops down on Look-Up and rises up on Look-Down!
-          y += (ay >= 0 ? ay * 0.22 * liftGain : ay * 0.26 * dropGain) * Ry * cornerDamp * upperWeight;
+          // 3D Occipital Counter-Pitch on rear hair below north-pole crown:
+          y += (ay >= 0 ? ay * 0.16 * liftGain : ay * 0.18 * dropGain) * Ry * cornerDamp * upperWeight * belowCrown;
         } else if (isFaceFeature) {
-          // SOP 04 3-tier eyeball depth parallax (Inner sclera / Mid iris / Outer catchlight) + nose bridge lead!
+          // SOP 04 3-tier eyeball depth parallax (Inner sclera / Mid iris / Outer catchlight) + spherical surface pitch roll!
           const tierMul =
             part.role === 'nose'
-              ? 1.55
+              ? 1.35
               : part.role.includes('highlight_outer')
-                ? 1.45
+                ? 1.30
                 : part.role.includes('iris') || part.role.endsWith('_pupil') || part.role.includes('highlight_inner')
-                  ? 1.22
+                  ? 1.15
                   : 1.0;
           x += ax * 0.032 * Rx * cornerDamp * microScale * parallaxGain * tierMul * headBlend;
-          y += (ay >= 0 ? -ay * 0.042 * liftGain : -ay * 0.075 * dropGain) * Ry * cornerDamp * parallaxGain * tierMul * headBlend;
+          y += (ay >= 0 ? -ay * 0.028 * liftGain : -ay * 0.072 * dropGain) * Ry * cornerDamp * parallaxGain * tierMul * headBlend;
         }
 
         const [rx, ry] = rotateIsotropic(x, y, lm.headPivot.x, lm.headPivot.y, cosH, sinH, aspect);
@@ -1441,8 +1444,8 @@ export class Live2DWebGLRenderer {
           y =
             ny +
             (ay >= 0
-              ? -ay * (0.03 * upperFollow + 0.20 * hiddenFlap) * Ry * liftGain
-              : -ay * (0.06 * upperFollow + 0.11 * hiddenFlap) * Ry * dropGain);
+              ? -ay * (0.024 * upperFollow + 0.145 * hiddenFlap) * Ry * liftGain
+              : -ay * (0.045 * upperFollow + 0.125 * hiddenFlap) * Ry * dropGain);
         } else if (role === 'body') {
           const ndx = (ux - lm.headPivot.x) / neckRadiusX;
           const ndy = (uy - (lm.headPivot.y - neckRadiusY * 0.15)) / neckRadiusY;

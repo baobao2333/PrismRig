@@ -706,8 +706,8 @@ function buildWarps(
         const shiftX = tX * neckFaceW * (0.045 * collarFollow + 0.155 * hiddenFlap) * faceTurnGain;
         const shiftY =
           tY >= 0
-            ? -tY * neckFaceWY * (0.018 * collarFollow + 0.152 * hiddenFlap) * chinLiftGain
-            : tY * neckFaceWY * (0.025 * collarFollow + 0.085 * hiddenFlap) * chinDropGain;
+            ? -tY * neckFaceWY * (0.014 * collarFollow + 0.112 * hiddenFlap) * chinLiftGain
+            : tY * neckFaceWY * (0.020 * collarFollow + 0.095 * hiddenFlap) * chinDropGain;
         return [rxX + shiftX, rxY + shiftY];
       })
     );
@@ -797,21 +797,31 @@ function buildWarps(
     return xBase + excess * rX * slope;
   };
 
-  // Shared 3D spherical meridian pitch profile for front hair & headband (calibrated to Aiduo 3.0 .moc3 ground truth!):
-  // - Look-Down (tY = -1): crown parting rolls forward (+5.8% faceWY) while bangs tips & brows roll strongly down (+23.8% faceWY),
-  //   dramatically opening crown-to-brow distance ("眉眼位置下移，头顶到眉线的可见距离增大")!
-  // - Look-Up (tY = +1): crown apex dips slightly back (+1.8% faceWY down) while bangs tips lift up (-11.0% faceWY),
-  //   foreshortening the upward-tilted forehead in true 3D perspective!
-  const crownRootPitchDy = (y: number, tY: number, upBottom = 0.110, dnBottom = 0.238) => {
-    const crownAnchor = ramp(y, headCenter.y - 1.50 * ry, headCenter.y - 0.18 * ry);
-    const dnFrac = (0.036 + (dnBottom - 0.036) * crownAnchor) * chinDropGain;
-    const upFrac = (-0.020 + (upBottom - -0.020) * crownAnchor) * chinLiftGain;
+  // Measure actual top-of-skull apex early so `WarpDepthBack`, `WarpHairCrown`, and `WarpFrontHairMaster`
+  // share one rigid-volume spherical north-pole contour (ZERO vertical squash on Look-Up, ZERO noodle stretch on Look-Down!):
+  const hairCrownLayer = layers.find((l) => (l.view ?? 'front') === 'front' && subpartKindOf(l) === 'hair_crown');
+  const crownApexY = Math.min(
+    hairCrownLayer ? hairCrownLayer.top / height : headCenter.y - 1.50 * ry,
+    frontHairLayer ? frontHairLayer.top / height : headCenter.y - 1.45 * ry
+  );
+  const foreheadEquatorY = headCenter.y - 0.32 * ry;
+
+  // Constant-volume 3D spherical meridian pitch profile for front hair & headband (calibrated to Aiduo 3.0 `前中发` dH = -1.7% / -1.1%):
+  // - Look-Up (tY = +1): entire hair dome & bangs lift UP together (-8.8% at crown root -> -10.2% at bangs tips, dH ≈ -2%, ZERO squash!).
+  // - Look-Down (tY = -1): entire hair dome & bangs translate DOWN together (+15.8% at crown root -> +17.0% at bangs tips, dH ≈ +1.7%, ZERO stretch!),
+  //   while facial features (`eyes +21.6%`, `brows +21.0%`) roll further down inside the sphere!
+  const crownRootPitchDy = (y: number, tY: number, upMid = 0.102, dnMid = 0.184) => {
+    const crownAnchor = ramp(y, crownApexY, foreheadEquatorY);
+    const lowerSidelockTaper = ramp(y, headPivot.y - 0.10 * ry, headPivot.y + 1.80 * ry);
+    const upFrac = (0.088 + (upMid - 0.088) * crownAnchor - 0.015 * lowerSidelockTaper) * chinLiftGain;
+    const dnFrac = (0.170 + (dnMid - 0.170) * crownAnchor - 0.016 * lowerSidelockTaper) * chinDropGain;
     return asymPitchDy(tY, upFrac, dnFrac);
   };
 
   // 1. SOP 06 Back Hair XY Warps:
   // - `WarpDepthBack` (short skull-hugging back hair, SOP 06: "短发重点保持靠近头形的外轮廓"): hugs `WarpHairCrown` (`后脑勺`)
-  //   closely (-9.5%..-11.5% faceW) so short rear curls never detach from the round cranium!
+  //   closely (-9.5%..-11.5% faceW); top scalp rim locks to the spherical north pole so it never pokes above crown on Look-Down,
+  //   while rear skull/nape (`y >= headCenter.y - 0.25*ry`) counter-rotates in true 3D opposite to the face!
   // - `WarpBackHairLong*` (long waist/back hair): root follows rear skull with a smooth trailing drag arc!
   indices.depthBack = warps.length;
   warps.push(
@@ -826,9 +836,9 @@ function buildWarps(
       const lowerSwing = 0.80 + 0.20 * ramp(v, -1.0, 0.35);
       const xProj = dx * Math.cos(yawRad) - 0.225 * faceW * lowerSwing * Math.sin(yawRad) * faceTurnGain;
       const nx = headCenter.x + dx * (1 - top) + xProj * top;
-      const upperCrownBlend = 1 - ramp(v, -1.0, 0.2);
-      const upBackFrac = (-0.042 * upperCrownBlend - 0.072 * (1 - upperCrownBlend)) * chinLiftGain;
-      const dnBackFrac = (-0.024 * upperCrownBlend - 0.056 * (1 - upperCrownBlend)) * chinDropGain;
+      const northPoleLock = 1 - ramp(y, crownApexY, headCenter.y - 0.25 * ry);
+      const upBackFrac = (0.075 * northPoleLock - 0.058 * (1 - northPoleLock)) * chinLiftGain;
+      const dnBackFrac = (0.138 * northPoleLock - 0.048 * (1 - northPoleLock)) * chinDropGain;
       const pitchDy = asymPitchDy(tY, upBackFrac, dnBackFrac) * top;
       return [nx, headCenter.y + dy + pitchDy];
     })
@@ -854,7 +864,7 @@ function buildWarps(
         const dx = x - headCenter.x;
         const xRoot = dx * Math.cos(yawRad) - 0.16 * faceW * Math.sin(yawRad) * faceTurnGain;
         const nx = headCenter.x + dx * (1 - rootWeight) + xRoot * rootWeight - 0.080 * faceW * tX * dragArc * faceTurnGain;
-        const pitchDy = asymPitchDy(tY, -0.082 * chinLiftGain, -0.072 * chinDropGain) * (0.25 + 0.75 * rootWeight);
+        const pitchDy = asymPitchDy(tY, -0.068 * chinLiftGain, -0.058 * chinDropGain) * (0.25 + 0.75 * rootWeight);
         return [nx, y + pitchDy];
       })
     );
@@ -874,7 +884,7 @@ function buildWarps(
       const sockShift = ((sockX - headCenter.x) * (Math.cos(yawRad) - 1) + earZ * Math.sin(yawRad)) * faceTurnGain;
       const horizScale = nearSigned >= 0 ? 1 - 0.05 * aX : Math.max(0.68, 1 - 0.28 * aX);
       const farDipY = nearSigned < 0 ? 0.022 * faceWY * (-nearSigned) : 0;
-      const pitchDy = asymPitchDy(tY, -0.038 * chinLiftGain, 0.182 * chinDropGain);
+      const pitchDy = asymPitchDy(tY, 0.062 * chinLiftGain, 0.168 * chinDropGain);
       return [sockX + sockShift + lx * horizScale, y + farDipY + pitchDy];
     });
 
@@ -914,8 +924,8 @@ function buildWarps(
       const lx = x - (headCenter.x + sockDx);
       const widthScale = nearSigned < 0 ? Math.max(0.74, 1 - 0.22 * aX) : 1 + 0.04 * aX;
       const nx = headCenter.x + sockDx + shiftX + lx * (1 - (1 - widthScale) * (0.45 + 0.55 * rootFollow));
-      // Real Aiduo 3.0: side bow & twin-tail root lift +3% on Look-Up and drop +22.5% (-80px) on Look-Down!
-      const ny = y + asymPitchDy(tY, 0.032 * chinLiftGain, 0.225 * chinDropGain) * (0.15 + 0.85 * rootFollow);
+      // Temple twin-tail socket tracks constant-volume 3D head sphere smoothly on Look-Up & Look-Down
+      const ny = y + asymPitchDy(tY, 0.078 * chinLiftGain, 0.172 * chinDropGain) * (0.18 + 0.82 * rootFollow);
       return [nx, ny];
     });
 
@@ -942,7 +952,7 @@ function buildWarps(
       const lx = x - (headCenter.x + sockDx);
       const wScale = (nearSigned >= 0 ? 1 + 0.06 * aX : Math.max(0.54, 1 - 0.38 * aX)) * (1 - 0.05 * Math.abs(tY));
       const nx = headCenter.x + sockDx + shiftX + lx * wScale;
-      const ny = y + asymPitchDy(tY, 0.025 * chinLiftGain, 0.155 * chinDropGain);
+      const ny = y + asymPitchDy(tY, 0.080 * chinLiftGain, 0.170 * chinDropGain);
       return [nx, ny];
     });
 
@@ -966,26 +976,27 @@ function buildWarps(
   const evalFacePitchDy = (hNorm: number, uAbsNorm: number, tX: number, tY: number, longJawW: number): number => {
     const aX = Math.abs(tX);
     if (tY >= 0) {
-      // Look-Up (SOP 03 + Aiduo 3.0 ground truth):
-      // Top skull rim tilts backward/down slightly (+3.8% faceWY) foreshortening the tilted forehead,
-      // while jawline & pointed V-chin lift strongly UP (-12.5% jaw sides, -17.8% center chin tip), flattening V-chin & exposing long neck!
-      const topToJaw = (-0.038 + 0.168 * Math.pow(hNorm, 0.85)) * faceWY * tY * chinLiftGain;
-      const centerTip = Math.max(0, 1 - Math.min(1, (uAbsNorm / 0.58) ** 2));
-      const chinFlatten = 0.048 * faceWY * tY * chinLiftGain * ramp(hNorm, 0.62, 1.0) * (0.18 + 0.82 * centerTip);
+      // Look-Up (SOP 03.3 Constant-Volume 3D Sphere Law):
+      // Entire cranium sphere lifts UPWARD together (-8.8% at skull top, -9.8% at jaw sides -> 99% cheek height, ZERO pancake squash!),
+      // while localized V-chin center flattening (-2.2% at pointed tip -> -12.0% total chin lift) smooths the pointed V-chin
+      // into a gentler upward-tilted jaw arc & exposes a visibly longer neck above the stationary collar!
+      const sphereLift = (0.088 + 0.010 * hNorm) * faceWY * tY * chinLiftGain;
+      const centerTip = Math.max(0, 1 - Math.min(1, (uAbsNorm / 0.56) ** 2));
+      const chinFlatten = 0.022 * faceWY * tY * chinLiftGain * ramp(hNorm, 0.68, 1.0) * (0.12 + 0.88 * centerTip);
       const diagUp = aX * tY;
-      const farJawLift = 0.024 * faceWY * diagUp * (0.35 + 0.65 * longJawW) * ramp(hNorm, 0.56, 1.0);
-      return -(topToJaw + chinFlatten + farJawLift);
+      const farJawLift = 0.010 * faceWY * diagUp * (0.30 + 0.70 * longJawW) * ramp(hNorm, 0.65, 1.0);
+      return -(sphereLift + chinFlatten + farJawLift);
     }
-    // Look-Down (SOP 03 + Aiduo 3.0 ground truth):
-    // Top of head_base drops +15.2% faceWY and chin drops +13.8% faceWY over collar (-2.5% compact round skull, ZERO conehead stretch!),
-    // while eyes (+24.6%) & mouth (+21.2%) roll much further down INSIDE the face contour for unmistakable 3D downward pitch!
+    // Look-Down (SOP 03.3 Constant-Volume 3D Sphere Law):
+    // Entire cranium sphere translates DOWNWARD over collar (+17.0% at skull top, +15.8% at chin -> 99.0% round skull height,
+    // ZERO vertical stretching & ZERO squashing!), while facial features (`eyes +21.3%`, `mouth +18.8%`) roll further down inside!
     const down = -tY;
-    const crownRollDown = 0.152 * faceWY * down * chinDropGain;
-    const midCheekRoll = 0.036 * faceWY * down * chinDropGain * Math.sin(Math.PI * Math.min(1, hNorm * 0.96));
-    const lowerJawTuck = -0.014 * faceWY * down * chinDropGain * ramp(hNorm, 0.58, 1.0);
+    const crownRollDown = 0.170 * faceWY * down * chinDropGain;
+    const midSphere = 0.005 * faceWY * down * chinDropGain * Math.sin(Math.PI * hNorm);
+    const lowerJawTuck = -0.012 * faceWY * down * chinDropGain * ramp(hNorm, 0.65, 1.0);
     const diagDown = aX * down;
-    const diagChinTuck = 0.018 * faceWY * diagDown * ramp(hNorm, 0.58, 1.0);
-    return crownRollDown + midCheekRoll + lowerJawTuck + diagChinTuck;
+    const diagChinTuck = 0.008 * faceWY * diagDown * ramp(hNorm, 0.65, 1.0);
+    return crownRollDown + midSphere + lowerJawTuck + diagChinTuck;
   };
 
   if (headContour.length >= 16) {
@@ -1037,8 +1048,8 @@ function buildWarps(
           diagDampX;
         const pitchTaperU =
           tY >= 0
-            ? u * (1 + 0.018 * tY * ramp(hNorm, 0.60, 1.0))
-            : u * (1 - 0.028 * -tY * ramp(hNorm, 0.55, 1.0));
+            ? u * (1 + 0.005 * tY * ramp(hNorm, 0.70, 1.0))
+            : u * (1 - 0.006 * -tY * ramp(hNorm, 0.70, 1.0));
         const uTo = pitchTaperU + turnDir * aX * shiftFrac * fScaleU;
 
         const dyPitch = evalFacePitchDy(hNorm, uAbsNorm, tX, tY, longJawSideW);
@@ -1124,7 +1135,7 @@ function buildWarps(
       const dy = y - headCenter.y;
       const scaleX = 1 - 0.14 * aX * top;
       const nx = headCenter.x + dx * scaleX + 0.19 * faceW * tX * faceTurnGain * top;
-      const ny = headCenter.y + dy + asymPitchDy(tY, 0.125 * chinLiftGain, 0.225 * chinDropGain) * top;
+      const ny = headCenter.y + dy + asymPitchDy(tY, 0.108 * chinLiftGain, 0.195 * chinDropGain) * top;
       return [nx, ny];
     })
   );
@@ -1162,24 +1173,24 @@ function buildWarps(
           ? Math.max(0.52, Math.min(1.0, cosRatio * 0.95))
           : Math.min(1.08, Math.max(1.0, 1 + (cosRatio - 1) * 0.62));
 
-    // Strict sY === 1.000 on pure yaw (tY === 0)! Strong 3D pitch foreshortening calibrated to Aiduo 3.0 (-22% eye height on Look-Down)!
+    // Strict sY === 1.000 on pure yaw (tY === 0)! Exact cos(28°) = 0.88 trigonometric pitch foreshortening (-12% on Look-Down):
     const scaleY =
       kind === 'mouth'
-        ? tY >= 0 ? 1 : 1 - 0.05 * -tY
+        ? tY >= 0 ? 1 : 1 - 0.04 * -tY
         : kind === 'brow'
           ? 1
-          : tY >= 0 ? 1 + 0.07 * tY : 1 - 0.22 * -tY;
+          : tY >= 0 ? 1 + 0.04 * tY : 1 - 0.12 * -tY;
 
-    const farYawDipY = kind !== 'mouth' && isTurnedToward ? 0.018 * faceWY * aX * Math.abs(tY) : 0;
-    // Calibrated to Aiduo 3.0 .moc3:
-    // - Look-Down: eyes +24.6% (+84px), brows +24.0%, mouth +21.2% (+72px) — slides features down toward chin (+13.8%)!
-    // - Look-Up: mouth -15.6% (-53px), eyes -10.5% (-36px), brows -10.2% — eyeDown/eyeUp = 2.34x > 2.0x commercial ratio!
+    const farYawDipY = kind !== 'mouth' && isTurnedToward ? 0.010 * faceWY * aX * Math.abs(tY) : 0;
+    // Coupled to constant-volume FaceOutlineXY sphere (`head_base`: Look-Up -8.8%..-12.0%, Look-Down +17.0%..+15.8%):
+    // - Look-Down: eyes +21.4%, brows +20.5%, mouth +18.8% — rolls features down inside constant-height skull!
+    // - Look-Up: mouth -12.8%, eyes -9.5%, brows -9.6% — eyeDown/eyeUp > 2.0x commercial ratio with pure affine WarpEye!
     const pitchDy =
       kind === 'mouth'
-        ? asymPitchDy(tY, 0.156 * chinLiftGain, 0.212 * chinDropGain)
+        ? asymPitchDy(tY, 0.128 * chinLiftGain, 0.188 * chinDropGain)
         : kind === 'brow'
-          ? asymPitchDy(tY, 0.102 * chinLiftGain, 0.240 * chinDropGain)
-          : asymPitchDy(tY, 0.105 * chinLiftGain, 0.246 * chinDropGain);
+          ? asymPitchDy(tY, 0.096 * chinLiftGain, 0.205 * chinDropGain)
+          : asymPitchDy(tY, 0.095 * chinLiftGain, 0.214 * chinDropGain);
 
     return { shiftX, scaleX, scaleY, pitchDy: pitchDy + farYawDipY };
   };
@@ -1271,26 +1282,18 @@ function buildWarps(
         const dx = x - headCenter.x;
         const dy = y - headCenter.y;
         const nx = headCenter.x + 0.285 * faceW * tX * faceTurnGain * featureParallaxGain * diagDampX + dx;
-        const ny = headCenter.y + dy + asymPitchDy(tY, 0.138 * chinLiftGain, 0.232 * chinDropGain);
+        const ny = headCenter.y + dy + asymPitchDy(tY, 0.118 * chinLiftGain, 0.200 * chinDropGain);
         return [nx, ny];
       })
     );
   }
 
-  // 8. Commercial Unified 3D Spherical-Dome Hair System (Calibrated 1:1 to FaceOutlineXY, Scalp Crown & Eye Sockets!):
-  // Measure actual top-of-skull apex so `hair_crown` and `front_hair` roots lock together at the north pole (ZERO shear / cut-edge leak!)
-  const hairCrownLayer = layers.find((l) => (l.view ?? 'front') === 'front' && subpartKindOf(l) === 'hair_crown');
-  const crownApexY = Math.min(
-    hairCrownLayer ? hairCrownLayer.top / height : headCenter.y - 1.50 * ry,
-    frontHairLayer ? frontHairLayer.top / height : headCenter.y - 1.45 * ry
-  );
-  const foreheadEquatorY = headCenter.y - 0.32 * ry;
-
+  // 8. Commercial Unified 3D Spherical-Dome Hair System (Calibrated 1:1 to Constant-Volume FaceOutlineXY Sphere):
   // 8a. Occipital Cranium & Top Hair Dome (`WarpHairCrown` — 商业级立体后脑勺 / 头顶发包):
-  // Asymmetric 3D Cranium Hemisphere Projection (涛姐ryla SOP: 后脑勺转头时在转向反侧饱满旋出，低头时向上拱起撑住头顶圆弧，抬头时向后下方收拢):
-  // - Leading/front-turned rim (`side = dx * turnDir > 0`): tracks `WarpFrontHairMaster`'s upper temple so zero cut seam ever leaks!
-  // - Trailing/occipital `后脑勺` hemisphere (`side = dx * turnDir < 0`): counter-rotates boldly outward (`-0.145 * faceW * tX`)
-  //   in seamless continuity with `WarpDepthBack`, forming a full round 3D back-of-skull silhouette on all side & diagonal turns!
+  // - Top north-pole contour (`domeMeridian = 0`): locked 1:1 to `WarpFrontHairMaster` (`up = +8.8%`, `dn = +15.8%`)
+  //   so the top skull silhouette NEVER pokes a double-crown hump on Look-Down or flattens on Look-Up!
+  // - Trailing/occipital `后脑勺` hemisphere (`occipitalW > 0`): swings outward behind the turned head (`-0.092..-0.116 * faceW * tX`)
+  //   with gentle lower-occipital pitch counter-tilt, forming a seamless round 3D back-of-skull on all side & diagonal turns!
   const hasSplitCrown = Boolean(hairCrownLayer);
   if (hasSplitCrown) {
     indices.hairCrown = warps.length;
@@ -1320,11 +1323,11 @@ function buildWarps(
           (0.092 + 0.024 * domeMeridian) * faceW * tX * faceTurnGain;
         const nx = xLeading * (1 - occipitalW) + xOccipital * occipitalW;
 
-        // 3D Occipital Pitch Counter-Rotation (calibrated to Aiduo 3.0 头顶: -14px down on Look-Up, +3..12px up on Look-Down):
-        const leadUp = (-0.018 + 0.078 * domeMeridian) * chinLiftGain;
-        const occUp = (-0.044 - 0.012 * domeMeridian) * chinLiftGain;
-        const leadDn = (0.018 + 0.145 * domeMeridian) * chinDropGain;
-        const occDn = (-0.022 + 0.018 * domeMeridian) * chinDropGain;
+        // Top apex (`domeMeridian = 0`) tracks north pole 1:1 with `WarpFrontHairMaster`; lower rear cheek counter-tilts gently:
+        const leadUp = (0.088 + 0.014 * domeMeridian) * chinLiftGain;
+        const occUp = (0.086 - 0.036 * domeMeridian) * chinLiftGain;
+        const leadDn = (0.170 + 0.012 * domeMeridian) * chinDropGain;
+        const occDn = (0.168 - 0.036 * domeMeridian) * chinDropGain;
         const upFrac = leadUp * (1 - occipitalW) + occUp * occipitalW;
         const dnFrac = leadDn * (1 - occipitalW) + occDn * occipitalW;
         const ny = y + asymPitchDy(tY, upFrac, dnFrac);
@@ -1334,11 +1337,8 @@ function buildWarps(
   }
 
   // 8b. MASTER FOREGROUND HAIR SHELL (`WarpFrontHairMaster`):
-  // True 3D spherical dome: tapers smoothly from north-pole scalp root (`z = 0.07*faceW`)
-  // down to the forehead equator (`rX = 0.54*faceW, zApex = 0.47*faceW`):
-  //   - Look-Down: bangs tips roll strongly down (+23.8% faceWY) with brows/eyes while crown root stays high (+5.8%),
-  //     dramatically increasing visible forehead/crown volume!
-  //   - Look-Up: bangs tips lift (-11.0% faceWY) while top crown dips (+1.8%), foreshortening the tilted bangs dome!
+  // True constant-volume 3D spherical dome: tapers smoothly from north-pole scalp root (`z = 0.06*faceW`)
+  // down to the forehead equator (`rX = 0.54*faceW, zApex = 0.46*faceW`), preserving strand length on BOTH Look-Up and Look-Down!
   indices.frontHairMaster = warps.length;
   warps.push(
     makeWarp('WarpFrontHairMaster', indices.headRoll, 26, 26, yawPitchAxes, (x, y, ax, ay) => {
@@ -1354,10 +1354,8 @@ function buildWarps(
       const xEllip = projectEllipsoidX(dx, rX, 0.01 * faceW * faceTurnGain, zForehead, 0.85, yawRad);
       const nx = headCenter.x + dx * (1 - top) + xEllip * top;
       const uSigned = Math.max(-1, Math.min(1, dx / rX)) * (tX >= 0 ? 1 : -1);
-      const farDipY = 0.012 * faceWY * aX * Math.max(0, uSigned) * domeMeridian * top;
-      // Long dangling side-lock tips below chin (`y > headPivot.y`) lag slightly on Look-Up/Down like real Aiduo 3.0 `前两边`!
-      const lowerTipLag = 1 - 0.45 * ramp(y, headPivot.y - 0.2 * ry, headPivot.y + 1.8 * ry);
-      const ny = y + (crownRootPitchDy(y, tY, 0.110, 0.238) * lowerTipLag + farDipY) * top;
+      const farDipY = 0.008 * faceWY * aX * Math.max(0, uSigned) * domeMeridian * top;
+      const ny = y + (crownRootPitchDy(y, tY, 0.102, 0.184) + farDipY) * top;
       return [nx, ny];
     })
   );
@@ -1439,7 +1437,7 @@ function buildWarps(
           const isFarStrand = sideBias * tX > 0.15;
           const localScaleX = isFarStrand ? 1 - 0.08 * Math.abs(tX) * tipFollow : 1;
           const nx = strandCx + (x - strandCx) * localScaleX + 0.022 * faceW * tX * tipFollow;
-          const ny = y + asymPitchDy(tY, 0.006, 0.012) * tipFollow;
+          const ny = y + asymPitchDy(tY, 0.002, 0.004) * tipFollow;
           return [nx, ny];
         })
       );
@@ -1469,9 +1467,9 @@ function buildWarps(
         const domeNormal = Math.sqrt(Math.max(0.05, 1 - Math.min(0.95, u * u * 0.85)));
         const thicknessLift = 0.024 * faceW * tX * domeNormal;
         const domeArcY = -0.022 * faceWY * aX * (farWing * farWing);
-        // Real Aiduo 3.0 `刘海蝴蝶结`: foreshortens -11% on Look-Up, expands +11% & rolls forward on Look-Down!
-        const pitchScaleY = tY >= 0 ? 1 - 0.11 * tY : 1 + 0.11 * -tY;
-        const pitchTiltY = (y - hpCy) * (pitchScaleY - 1) + asymPitchDy(tY, 0.018 * chinLiftGain, 0.032 * chinDropGain) * domeNormal;
+        // Gentle 3D surface-normal tilt on forehead bow (inherits WarpFrontHairMaster's full sphere pitch without stretching!)
+        const pitchScaleY = tY >= 0 ? 1 - 0.06 * tY : 1 + 0.05 * -tY;
+        const pitchTiltY = (y - hpCy) * (pitchScaleY - 1) + asymPitchDy(tY, 0.006 * chinLiftGain, 0.010 * chinDropGain) * domeNormal;
         return [x + farTuck + nearFull + thicknessLift, y + domeArcY + pitchTiltY];
       })
     );
@@ -1598,7 +1596,7 @@ function buildWarps(
         const ly = y - haloY;
         const horizScale = 1 - 0.18 * aX;
         const nx = haloX - 0.04 * faceW * tX + lx * horizScale;
-        const ny = haloY + ly + asymPitchDy(tY, -0.095 * chinLiftGain, 0.145 * chinDropGain);
+        const ny = haloY + ly + asymPitchDy(tY, 0.082 * chinLiftGain, 0.166 * chinDropGain);
         return [nx, ny];
       })
     );

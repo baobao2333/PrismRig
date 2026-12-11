@@ -1239,7 +1239,7 @@ test('SOP 03-07: FaceOutlineXY pitch, 3-layer eyeball warps, independent brows, 
   }
 
   // Verify FaceOutlineXY (`WarpDepthHead`) lifts chin UP on Look-Up (AngleY=+30) & drops chin DOWN on Look-Down (AngleY=-30)
-  // without vertical conehead stretching!
+  // while strictly preserving spherical skull vertical height (`|dH%| < 4.5%`) on BOTH Look-Up (zero compression!) and Look-Down (zero stretch!)
   const faceWarp = rig.warps.find((w) => w.id === 'WarpDepthHead')!;
   const nColsX = faceWarp.axes[0].keys.length;
   const midXIdx = faceWarp.axes[0].keys.indexOf(0);
@@ -1256,13 +1256,42 @@ test('SOP 03-07: FaceOutlineXY pitch, 3-layer eyeball warps, independent brows, 
     const row = Math.round(0.19 * faceWarp.rows);
     return g[(row * (faceWarp.columns + 1) + col) * 2 + 1];
   };
-  assert.ok(sampleChinY(frameUp) < sampleChinY(frameRest) - 0.025, 'Look-Up (AngleY=+30) must strongly lift chin higher (smaller Y)');
-  assert.ok(sampleChinY(frameDown) > sampleChinY(frameRest) + 0.025, 'Look-Down (AngleY=-30) must strongly drop chin lower over collar');
+  assert.ok(sampleChinY(frameUp) < sampleChinY(frameRest) - 0.022, 'Look-Up (AngleY=+30) must strongly lift chin higher (smaller Y)');
+  assert.ok(sampleChinY(frameDown) > sampleChinY(frameRest) + 0.030, 'Look-Down (AngleY=-30) must strongly drop chin lower over collar');
   const restHeadSpan = sampleChinY(frameRest) - sampleCrownY(frameRest);
+  const upHeadSpan = sampleChinY(frameUp) - sampleCrownY(frameUp);
   const downHeadSpan = sampleChinY(frameDown) - sampleCrownY(frameDown);
   assert.ok(
-    Math.abs(downHeadSpan - restHeadSpan) / restHeadSpan < 0.12,
-    `Look-Down must preserve spherical skull height without conehead elongation: rest=${restHeadSpan}, down=${downHeadSpan}`
+    Math.abs(upHeadSpan - restHeadSpan) / restHeadSpan < 0.045,
+    `Look-Up must preserve spherical skull height without vertical compression: rest=${restHeadSpan}, up=${upHeadSpan}`
+  );
+  assert.ok(
+    Math.abs(downHeadSpan - restHeadSpan) / restHeadSpan < 0.045,
+    `Look-Down must preserve spherical skull height without longitudinal stretching: rest=${restHeadSpan}, down=${downHeadSpan}`
+  );
+
+  // Verify WarpFrontHairMaster preserves bangs vertical span (`|dH%| < 4.5%`) on BOTH Look-Up and Look-Down (zero bangs squash or noodle stretch!)
+  const frontMaster = rig.warps.find((w) => w.id === 'WarpFrontHairMaster')!;
+  const fmColsX = frontMaster.axes[0].keys.length;
+  const fmMidX = frontMaster.axes[0].keys.indexOf(0);
+  const sampleFrontRowY = (g: Float32Array, yFrac: number) => {
+    const col = Math.round(0.5 * frontMaster.columns);
+    const row = Math.round(yFrac * frontMaster.rows);
+    return g[(row * (frontMaster.columns + 1) + col) * 2 + 1];
+  };
+  const fmRest = frontMaster.frames[1 * fmColsX + fmMidX];
+  const fmDown = frontMaster.frames[0 * fmColsX + fmMidX];
+  const fmUp = frontMaster.frames[2 * fmColsX + fmMidX];
+  const bangsRestSpan = sampleFrontRowY(fmRest, 0.30) - sampleFrontRowY(fmRest, 0.14);
+  const bangsUpSpan = sampleFrontRowY(fmUp, 0.30) - sampleFrontRowY(fmUp, 0.14);
+  const bangsDownSpan = sampleFrontRowY(fmDown, 0.30) - sampleFrontRowY(fmDown, 0.14);
+  assert.ok(
+    Math.abs(bangsUpSpan - bangsRestSpan) / bangsRestSpan < 0.045,
+    `Look-Up must not compress bangs vertically: rest=${bangsRestSpan}, up=${bangsUpSpan}`
+  );
+  assert.ok(
+    Math.abs(bangsDownSpan - bangsRestSpan) / bangsRestSpan < 0.045,
+    `Look-Down must not stretch bangs vertically: rest=${bangsRestSpan}, down=${bangsDownSpan}`
   );
 
   // Verify 3D occipital 后脑勺 (`WarpHairCrown`) is automatically synthesized when missing & counter-rotates opposite to face!
