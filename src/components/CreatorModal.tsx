@@ -156,14 +156,14 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   const handleFile = useCallback(
     (file: File, fallbackName?: string) => {
       const lower = file.name.toLowerCase();
-      if ((lower.endsWith('.zip') || lower.endsWith('.json')) && onImportBundleFile) {
+      if ((lower.endsWith('.zip') || lower.endsWith('.json') || lower.endsWith('.psd')) && onImportBundleFile) {
         onImportBundleFile(file).then(() => onClose()).catch((err: any) => {
           setErrorMsg(err?.message || '导入资产包失败');
         });
         return;
       }
       if (!file.type.startsWith('image/')) {
-        setErrorMsg('请上传 PNG、JPG、WebP 人物插画，或拖入 KomaRig .zip 资产包。');
+        setErrorMsg('请上传 PNG、JPG、WebP 人物插画，或拖入商业分件 .psd / KomaRig .zip 资产包。');
         return;
       }
       if (file.size > 15 * 1024 * 1024) {
@@ -702,7 +702,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,.zip,.json"
+                    accept="image/png,image/jpeg,image/webp,.psd,.zip,.json"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
@@ -717,7 +717,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                     拖拽人物立绘到这里、点击选择，或直接粘贴图片
                   </p>
                   <p className="text-xs text-[#7A746C] mt-1 flex items-center justify-center gap-1.5 flex-wrap">
-                    <span>支持 PNG / JPG / WebP（也支持拖入 .zip 资产包），截图可按</span>
+                    <span>支持 PNG / JPG / WebP（也支持直导商业分件 .psd 或 .zip 资产包），截图可按</span>
                     <kbd className="inline-flex items-center gap-1 rounded border border-[#D7D1C5] bg-[#F5F2EB] px-1.5 py-0.5 font-mono-num text-[10.5px] font-semibold text-[#2A2825]">
                       <ClipboardPaste className="w-3 h-3 text-[#254EDB]" />
                       Ctrl+V / ⌘V

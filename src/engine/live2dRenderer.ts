@@ -683,8 +683,16 @@ export class Live2DWebGLRenderer {
 
       gl.uniform1i(this.uMode, 0);
       gl.uniform1f(this.uOpacity, partOpacity);
+      if (part.blendMode === 'multiply') {
+        gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+      } else if (part.blendMode === 'additive') {
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
+      }
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.triIndexBuffer);
       gl.drawElements(gl.TRIANGLES, gpu.triIndices.length, gl.UNSIGNED_SHORT, 0);
+      if (part.blendMode === 'multiply' || part.blendMode === 'additive') {
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      }
 
       const isHighlighted = options.highlightedPartId === part.id;
       if (options.showMesh || isHighlighted) {
@@ -733,7 +741,11 @@ export class Live2DWebGLRenderer {
     const ay = p.angleY / 30.0;
     const azRad = ((p.angleZ * Math.PI) / 180.0) * 0.78;
     const bodyX = p.bodyAngleX / 10.0;
-    const bodyZRad = ((p.bodyAngleZ * Math.PI) / 180.0) * 0.52;
+    const rawBodyY = p.bodyAngleY ?? 0;
+    const bodyY = rawBodyY >= 0 ? Math.min(1, rawBodyY / 10.0) : Math.max(-1, rawBodyY / 15.0);
+    const bodyBow = Math.max(0, -bodyY);
+    const bodyBackLean = Math.max(0, bodyY);
+    const bodyZRad = ((p.bodyAngleZ * Math.PI) / 180.0) * 0.95;
 
     const headBlend = part.followHead;
     const sinH = Math.sin(azRad * headBlend);
@@ -757,6 +769,16 @@ export class Live2DWebGLRenderer {
     }
 
     let layerOpacity = part.opacity;
+    if (part.toggleParam) {
+      const toggleVal = p.toggleValues?.[part.toggleParam] ?? part.toggleDefault ?? 0;
+      layerOpacity *= Math.max(0, Math.min(1, toggleVal));
+    }
+    if (part.hideOnToggleParams?.length) {
+      for (const hid of part.hideOnToggleParams) {
+        const hv = p.toggleValues?.[hid] ?? 0;
+        layerOpacity *= 1.0 - Math.max(0, Math.min(1, hv));
+      }
+    }
     if (part.role === 'mouth') {
       layerOpacity *= 1.0 - smoothstep(0.05, 0.15, p.mouthOpenY);
     } else if (part.role === 'mouth_open') {
@@ -856,8 +878,8 @@ export class Live2DWebGLRenderer {
         y += p.mouthOpenY * 0.002 * headScale;
       }
 
-      // 2) Hair, Skirt & Accessory spring-damper pendulum bend (with cloth hem wind flutter)
-      if (part.physicsWeight > 0.01 && (Math.abs(hairAngle) > 0.0001 || (isSkirt && p.wind > 0.04))) {
+      // 2) Hair, Skirt & Accessory spring-damper pendulum bend (skipped for rigid torso ornaments!)
+      if (!part.rigid && part.physicsWeight > 0.01 && (Math.abs(hairAngle) > 0.0001 || (isSkirt && p.wind > 0.04))) {
         const dyRoot = Math.max(0, y - part.pivot.y);
         const span = Math.max(0.22, (isSkirt ? 0.94 : 0.85) - part.pivot.y);
         const tLen = Math.min(1.28, dyRoot / span);
@@ -944,14 +966,37 @@ export class Live2DWebGLRenderer {
         y -= p.breath * 0.0075;
       }
 
-      // 5) Global Body Sway (isotropic rotation around lower spine)
+      // 5) Global 3D Body XYZ (deep forward lean Y=-15..+10, cylindrical torso turn, grounded hip pivot)
       {
-        const spineX = 0.5;
-        const spineY = 0.98;
-        const liftFactor = Math.max(0, 1.0 - uy);
-        const leanX = bodyX * 0.036 * liftFactor;
-        const [bx, by] = rotateIsotropic(x, y, spineX, spineY, cosB, sinB, aspect);
-        x = bx + leanX;
+        const spineX = lm.headPivot.x;
+        const shoulderY = lm.headPivot.y + Math.max(0.025, Ry * 0.45);
+        const waistY = lm.bustCenter.y + Math.max(0.06, lm.bustCenter.h * 0.72);
+        const hipY = Math.min(0.88, waistY + Math.max(0.09, lm.bustCenter.h * 1.05));
+        const upperStart = waistY - 0.02;
+        const upperEnd = Math.max(upperStart + 0.12, Math.min(0.96, hipY + 0.1));
+        const upper = 1.0 - smoothstep(upperStart, upperEnd, uy);
+        const shoulderStart = shoulderY - 0.01;
+        const shoulderEnd = Math.max(shoulderStart + 0.14, Math.min(0.94, hipY + 0.06));
+        const shoulderToHip = 1.0 - smoothstep(shoulderStart, shoulderEnd, uy);
+        const torsoRx = Math.max(lm.bustCenter.w * 0.65, Rx * 1.55, 0.08);
+        const bendAngle = bodyZRad * upper;
+        const cB = Math.cos(bendAngle);
+        const sB = Math.sin(bendAngle);
+        const depthFactor =
+          part.role === 'skirt_back'
+            ? -0.09
+            : part.role === 'outfit_outer' || part.rigid
+            ? 0.08
+            : part.role === 'outfit_inner'
+            ? 0.05
+            : 0;
+        const bowDrop = bodyBow * Math.max(0.048, lm.bustCenter.h * 0.56);
+        const backLift = bodyBackLean * Math.max(0.026, lm.bustCenter.h * 0.3);
+        let tx = x + bodyX * torsoRx * (0.20 + depthFactor) * upper;
+        let ty = y + (bowDrop - backLift) * (0.25 * upper + 0.75 * shoulderToHip);
+        tx += (tx - spineX) * ((0.04 * bodyBow - 0.022 * bodyBackLean) * shoulderToHip);
+        const [bx, by] = rotateIsotropic(tx, ty, spineX, hipY, cB, sB, aspect);
+        x = bx;
         y = by;
       }
 

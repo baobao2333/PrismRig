@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles,
   Download,
@@ -18,6 +18,7 @@ import {
   Wind,
   Activity,
   Grid3X3,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
   AvatarLandmarks,
@@ -43,10 +44,11 @@ import {
 } from './engine/defaultPreset';
 import { Live2DStage, type Live2DStageHandle } from './components/Live2DStage';
 import { PartsLayerRail } from './components/PartsLayerRail';
-import { ParamSidebar } from './components/ParamSidebar';
+import { ParamSidebar, type ToggleControlItem } from './components/ParamSidebar';
 import { CreatorModal } from './components/CreatorModal';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { RigQaModal } from './components/RigQaModal';
 import {
   type HealthResponse,
   checkApiHealth,
@@ -138,6 +140,7 @@ export default function App() {
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [qaOpen, setQaOpen] = useState(false);
   const [historyRecords, setHistoryRecords] = useState<HistoryRecordMeta[]>([]);
   const [uploadDrafts, setUploadDrafts] = useState<UploadDraftRecord[]>([]);
   const [selectedDraftForCreator, setSelectedDraftForCreator] = useState<UploadDraftRecord | null>(null);
@@ -538,6 +541,44 @@ export default function App() {
     [schedulePersistModelEdit]
   );
 
+  const handleUpdatePart = useCallback(
+    (partId: string, patch: Partial<RigPart>) => {
+      setModel((m) => {
+        const next: AvatarModel = {
+          ...m,
+          parts: m.parts.map((p) => (p.id === partId ? { ...p, ...patch } : p)),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
+
+  const modelToggles = useMemo<ToggleControlItem[]>(() => {
+    const map = new Map<string, ToggleControlItem>();
+    for (const part of model.parts) {
+      if (!part.toggleParam) continue;
+      if (map.has(part.toggleParam)) continue;
+      map.set(part.toggleParam, {
+        id: part.toggleParam,
+        label: part.toggleLabel?.trim() || part.toggleParam.replace(/^Param/, ''),
+        value: params.toggleValues?.[part.toggleParam] ?? part.toggleDefault ?? 0,
+      });
+    }
+    return Array.from(map.values());
+  }, [model.parts, params.toggleValues]);
+
+  const handleToggleParamChange = useCallback((paramId: string, value: number) => {
+    setParams((prev) => ({
+      ...prev,
+      toggleValues: {
+        ...(prev.toggleValues ?? {}),
+        [paramId]: value,
+      },
+    }));
+  }, []);
+
   const handleMovePartZ = useCallback(
     (partId: string, dir: 'up' | 'down') => {
       setModel((m) => {
@@ -921,12 +962,12 @@ export default function App() {
   const handleQuickWorkspaceFile = useCallback(
     async (file: File, fallbackName?: string) => {
       const lower = file.name.toLowerCase();
-      if (lower.endsWith('.zip') || lower.endsWith('.json')) {
+      if (lower.endsWith('.zip') || lower.endsWith('.json') || lower.endsWith('.psd')) {
         await handleImportFile(file);
         return;
       }
       if (!file.type.startsWith('image/')) {
-        showToast('请拖入 PNG / JPG / WebP 人物立绘，或 KomaRig .zip 资产包');
+        showToast('请拖入 PNG / JPG / WebP 人物立绘，或商业分件 .psd / KomaRig .zip 资产包');
         return;
       }
       if (file.size > 15 * 1024 * 1024) {
@@ -1074,7 +1115,7 @@ export default function App() {
             松开即可更换立绘或导入资产包
           </p>
           <p className="text-xs text-[#4C4843]">
-            拖入 PNG / JPG / WebP 自动进入拆件工坊 · 拖入 .zip 资产包直接载入画板
+            拖入 PNG / JPG / WebP 自动进入拆件工坊 · 拖入商业 .psd / .zip 资产包直接载入画板
           </p>
         </div>
       )}
@@ -1185,7 +1226,7 @@ export default function App() {
           <input
             ref={importInputRef}
             type="file"
-            accept=".zip,.json,application/zip,application/json"
+            accept=".psd,.zip,.json,application/zip,application/json"
             className="hidden"
             onChange={async (e) => {
               const f = e.target.files?.[0];
@@ -1215,7 +1256,7 @@ export default function App() {
           <button
             onClick={() => importInputRef.current?.click()}
             disabled={isImporting}
-            title="导入 KomaRig 资产包 (.zip) 或历史备份包 (.zip)"
+            title="导入商业分件 PSD (.psd)、KomaRig 资产包 (.zip) 或历史备份包"
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#254EDB]/40 hover:text-[#254EDB] px-2.5 py-1.5 text-[11.5px] font-medium text-[#2A2825] transition cursor-pointer disabled:opacity-50"
           >
             {isImporting ? (
@@ -1224,6 +1265,15 @@ export default function App() {
               <Upload className="w-3.5 h-3.5" />
             )}
             导入
+          </button>
+
+          <button
+            onClick={() => setQaOpen(true)}
+            title="编译真实 .moc3 引擎并一键生成 12 节点 Body XYZ 压力图与胸腰接缝特写"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#254EDB]/40 hover:text-[#254EDB] px-2.5 py-1.5 text-[11.5px] font-medium text-[#2A2825] transition cursor-pointer"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-[#254EDB]" />
+            质检出图
           </button>
 
           <button
@@ -1296,6 +1346,7 @@ export default function App() {
           hasApiKey={hasPostProcessKey}
           onTogglePartVisible={handleTogglePartVisible}
           onMovePartZ={handleMovePartZ}
+          onUpdatePart={handleUpdatePart}
           onHighlightPart={setHighlightedPartId}
           onRegeneratePart={handleRegeneratePart}
           onOpenCreator={() => {
@@ -1507,7 +1558,9 @@ export default function App() {
         <ParamSidebar
           params={params}
           liveParams={liveParams}
+          toggles={modelToggles}
           onParamChange={handleParamChange}
+          onToggleChange={handleToggleParamChange}
           onResetParams={handleResetParams}
         />
       </div>
@@ -1568,6 +1621,14 @@ export default function App() {
         imageGenHealth={imageGenHealth}
         onClose={() => setSettingsOpen(false)}
         onKeySaved={refreshHealth}
+      />
+
+      {/* REAL-ENGINE 12-NODE BODY XYZ & SEAM QA MODAL */}
+      <RigQaModal
+        open={qaOpen}
+        model={model}
+        activeToggles={params.toggleValues}
+        onClose={() => setQaOpen(false)}
       />
     </div>
   );

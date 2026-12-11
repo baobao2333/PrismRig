@@ -212,7 +212,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".zip,.json,application/zip,application/json"
+            accept=".psd,.zip,.json,application/zip,application/json"
             className="hidden"
             onChange={async (e) => {
               const f = e.target.files?.[0];
@@ -225,7 +225,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
             onClick={() => fileInputRef.current?.click()}
             disabled={isImporting}
             className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#254EDB] hover:bg-[#1D40BC] disabled:opacity-50 px-3 py-2 text-[11.5px] font-semibold text-white shadow-xs transition cursor-pointer"
-            title="导入单个角色资产包 (.zip) 或全部历史备份包 (.zip)"
+            title="导入商业分件 PSD (.psd)、角色资产包 (.zip) 或历史备份包"
           >
             {isImporting ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -325,7 +325,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                     className="inline-flex items-center gap-1 rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] hover:border-[#254EDB]/50 hover:text-[#254EDB] px-3 py-1.5 text-[11.5px] font-medium text-[#4C4843] transition cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    导入 .zip
+                    导入 .psd / .zip
                   </button>
                 </div>
               </div>
@@ -619,7 +619,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
 
         {/* Footer */}
         <div className="px-4 py-2.5 border-t border-[#E5E0D6] bg-white flex items-center justify-between gap-2 text-[11px] text-[#7A746C] shrink-0">
-          <span className="truncate">支持拖拽 .zip 资产包到此面板快速导入</span>
+          <span className="truncate">支持拖拽商业 .psd 或 .zip 资产包到此面板快速导入</span>
           {records.length > 0 &&
             (confirmClearAll ? (
               <div className="flex items-center gap-1 shrink-0">

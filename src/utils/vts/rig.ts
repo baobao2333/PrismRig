@@ -257,12 +257,17 @@ function buildWarps(
     const bow = Math.max(0, -tY);
     const leanBack = Math.max(0, tY);
 
-    const upper = 1 - ramp(y, waistY - 0.02, Math.min(0.74, hipY + 0.10));
-    const shoulderToHip = 1 - ramp(y, shoulderY - 0.01, Math.min(0.70, hipY + 0.06));
+    const upperStart = waistY - 0.02;
+    const upperEnd = Math.max(upperStart + 0.12, Math.min(0.96, hipY + 0.10));
+    const upper = 1 - ramp(y, upperStart, upperEnd);
+    const shoulderStart = shoulderY - 0.01;
+    const shoulderEnd = Math.max(shoulderStart + 0.14, Math.min(0.94, hipY + 0.06));
+    const shoulderToHip = 1 - ramp(y, shoulderStart, shoulderEnd);
     // Active strictly on ribcage/chest/waist/hips: 0 above neckY so the head never gets squished by ribcage turn.
+    const torsoEnd = Math.max(hipY + 0.04, Math.min(0.96, hipY + 0.08));
     const torsoBand =
       ramp(y, headPivot.y - 0.015, shoulderY + 0.025) *
-      (1 - ramp(y, hipY - 0.03, Math.min(0.72, hipY + 0.08)));
+      (1 - ramp(y, Math.min(hipY - 0.03, torsoEnd - 0.08), torsoEnd));
     const chestBell = Math.exp(-(((y - bustY) / Math.max(0.075, bustCenter.h)) ** 2));
 
     // 1. 3D Cylindrical Torso Yaw (BodyAngleX): monotonic near-wide / far-foreshortened perspective

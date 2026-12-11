@@ -12,12 +12,14 @@ export const DEFAULT_RIG_PARAMS: RigParams = {
   mouthOpenY: 0,
   cheekBlush: 0.18,
   bodyAngleX: 0,
+  bodyAngleY: 0,
   bodyAngleZ: 0,
   breath: 0,
   physicsStrength: 1.0,
   bustPhysics: 0.35,
   hairPhysics: 0.65,
   wind: 0.35,
+  toggleValues: {},
 };
 
 export interface ExpressionPreset {

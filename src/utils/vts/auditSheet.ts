@@ -1,0 +1,504 @@
+import type { CubismPackageInput } from '../cubismBuilder';
+import { normalizeLandmarks } from '../rigArchive';
+import { drawAtlasPage, packAtlas, visibleLayers } from './atlas';
+import type { Parameter, RuntimeRig, Warp } from './moc3';
+import { repairDecomposedParts } from './repair';
+import { buildRuntimeRig } from './rig';
+import { expandVolumetricSubparts } from './subparts';
+
+export interface AuditImage {
+  width: number;
+  height: number;
+  rgba: Uint8ClampedArray;
+}
+
+export interface RigQaStats {
+  layerCount: number;
+  warpCount: number;
+  bodyYKeys: number[];
+  combosChecked: number;
+  flippedTriangles: number;
+  rigidWarpCount: number;
+  toggleParams: string[];
+}
+
+export interface RigQaReport {
+  grid12: AuditImage;
+  seamZoom: AuditImage;
+  head4Angle: AuditImage;
+  stats: RigQaStats;
+}
+
+function evalW(axes: Parameter[], vals: Record<string, number>) {
+  let acc: Array<[number, number]> = [[0, 1]];
+  let stride = 1;
+  for (const ax of axes) {
+    const v = vals[ax.id] ?? ax.initial;
+    const k = ax.keys;
+    let aw: Array<[number, number]> = [[0, 1]];
+    if (v <= k[0]) aw = [[0, 1]];
+    else if (v >= k[k.length - 1]) aw = [[k.length - 1, 1]];
+    else {
+      for (let i = 0; i < k.length - 1; i++) {
+        if (v >= k[i] && v <= k[i + 1]) {
+          const t = (v - k[i]) / (k[i + 1] - k[i]);
+          aw = t < 1e-6 ? [[i, 1]] : t > 1 - 1e-6 ? [[i + 1, 1]] : [[i, 1 - t], [i + 1, t]];
+          break;
+        }
+      }
+    }
+    const next: Array<[number, number]> = [];
+    for (const [idx, w] of acc) {
+      for (const [ki, kw] of aw) next.push([idx + ki * stride, w * kw]);
+    }
+    acc = next;
+    stride *= k.length;
+  }
+  return acc;
+}
+
+function evalGeo(axes: Parameter[], frames: Float32Array[], vals: Record<string, number>) {
+  const out = new Float32Array(frames[0].length);
+  for (const [idx, w] of evalW(axes, vals)) {
+    const f = frames[idx];
+    for (let i = 0; i < out.length; i++) out[i] += f[i] * w;
+  }
+  return out;
+}
+
+function evalSc(axes: Parameter[], arr: number[] | number | undefined, vals: Record<string, number>, fb = 1) {
+  if (arr === undefined) return fb;
+  if (typeof arr === 'number') return arr;
+  let s = 0;
+  for (const [idx, w] of evalW(axes, vals)) s += (arr[idx] ?? fb) * w;
+  return s;
+}
+
+function sampleWarp(g: Float32Array, cols: number, rows: number, u: number, v: number): [number, number] {
+  const cu = Math.max(-0.5, Math.min(1.5, u)) * cols;
+  const cv = Math.max(-0.5, Math.min(1.5, v)) * rows;
+  const c0 = Math.max(0, Math.min(cols - 1, Math.floor(cu)));
+  const r0 = Math.max(0, Math.min(rows - 1, Math.floor(cv)));
+  const fx = cu - c0;
+  const fy = cv - r0;
+  const st = cols + 1;
+  const i00 = (r0 * st + c0) * 2;
+  const i10 = i00 + 2;
+  const i01 = i00 + st * 2;
+  const i11 = i01 + 2;
+  const x0 = g[i00] + (g[i10] - g[i00]) * fx;
+  const y0 = g[i00 + 1] + (g[i10 + 1] - g[i00 + 1]) * fx;
+  const x1 = g[i01] + (g[i11] - g[i01]) * fx;
+  const y1 = g[i01 + 1] + (g[i11 + 1] - g[i01 + 1]) * fx;
+  return [x0 + (x1 - x0) * fy, y0 + (y1 - y0) * fy];
+}
+
+function mapChain(warps: Warp[], grids: Float32Array[], idx: number, x: number, y: number): [number, number] {
+  let cx = x;
+  let cy = y;
+  let cur = idx;
+  while (cur >= 0) {
+    [cx, cy] = sampleWarp(grids[cur], warps[cur].columns, warps[cur].rows, cx, cy);
+    cur = warps[cur].parent;
+  }
+  return [cx, cy];
+}
+
+const FONT5X7: Record<string, string[]> = {
+  '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
+  '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  '2': ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
+  '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+  '6': ['00110', '01000', '10000', '11110', '10001', '10001', '01110'],
+  '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  G: ['01110', '10001', '10000', '10111', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  '=': ['00000', '00000', '11111', '00000', '11111', '00000', '00000'],
+  '+': ['00000', '00100', '00100', '11111', '00100', '00100', '00000'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
+};
+
+function fillRect(
+  dst: Uint8ClampedArray,
+  fw: number,
+  fh: number,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+  r: number,
+  g: number,
+  b: number,
+  a = 1
+) {
+  for (let y = Math.max(0, y0); y < Math.min(fh, y0 + h); y++) {
+    for (let x = Math.max(0, x0); x < Math.min(fw, x0 + w); x++) {
+      const i = (y * fw + x) * 4;
+      dst[i] = Math.round(r * a + dst[i] * (1 - a));
+      dst[i + 1] = Math.round(g * a + dst[i + 1] * (1 - a));
+      dst[i + 2] = Math.round(b * a + dst[i + 2] * (1 - a));
+      dst[i + 3] = 255;
+    }
+  }
+}
+
+function drawBadge(
+  dst: Uint8ClampedArray,
+  fw: number,
+  fh: number,
+  x0: number,
+  y0: number,
+  text: string,
+  scale = 1,
+  rgb: [number, number, number] = [255, 255, 255]
+) {
+  const up = text.toUpperCase();
+  fillRect(dst, fw, fh, x0 - 3, y0 - 2, up.length * 6 * scale + 6, 7 * scale + 4, 20, 22, 34, 0.84);
+  let cx = x0;
+  for (const ch of up) {
+    const g = FONT5X7[ch] ?? FONT5X7[' '];
+    for (let row = 0; row < 7; row++) {
+      for (let col = 0; col < 5; col++) {
+        if (g[row][col] === '1') {
+          fillRect(dst, fw, fh, cx + col * scale, y0 + row * scale, scale, scale, rgb[0], rgb[1], rgb[2], 1);
+        }
+      }
+    }
+    cx += 6 * scale;
+  }
+}
+
+function renderRigCell(
+  rig: RuntimeRig,
+  pages: Uint8ClampedArray[],
+  size: number,
+  params: Record<string, number>,
+  outW: number,
+  outH: number,
+  crop: { x0: number; y0: number; x1: number; y1: number },
+  dst: Uint8ClampedArray,
+  fullW: number,
+  offX: number,
+  offY: number
+) {
+  const grids = rig.warps.map((w) => evalGeo(w.axes, w.frames, params));
+  const canvasW = rig.width;
+  const canvasH = rig.height;
+  const sc = 2 / Math.max(canvasW, canvasH);
+  const items = rig.meshes
+    .map((m, mi) => {
+      const op = evalSc(m.axes, m.opacity, params, 1);
+      const ord = m.drawOrder ? evalSc(m.axes, m.drawOrder, params, 100 + mi) : 100 + mi;
+      const lp = evalGeo(m.axes, m.frames, params);
+      const sx = new Float32Array(lp.length / 2);
+      const sy = new Float32Array(lp.length / 2);
+      for (let v = 0; v < sx.length; v++) {
+        const [wx, wy] = mapChain(rig.warps, grids, m.parent, lp[v * 2], lp[v * 2 + 1]);
+        const nx = wx / (canvasW * sc) + 0.5;
+        const ny = wy / (canvasH * sc) + 0.5;
+        sx[v] = ((nx - crop.x0) / (crop.x1 - crop.x0)) * outW;
+        sy[v] = ((ny - crop.y0) / (crop.y1 - crop.y0)) * outH;
+      }
+      return { m, mi, op, ord, sx, sy };
+    })
+    .filter((it) => it.op > 0.005)
+    .sort((a, b) => a.ord - b.ord || a.mi - b.mi);
+
+  const byIdx = new Map(items.map((it) => [it.mi, it]));
+  const maskCache = new Map<number, Float32Array>();
+  const getMask = (id: number) => {
+    const hit = maskCache.get(id);
+    if (hit) return hit;
+    const buf = new Float32Array(outW * outH);
+    const it = byIdx.get(id);
+    if (it) {
+      const page = pages[it.m.texture];
+      for (let t = 0; t < it.m.indices.length; t += 3) {
+        const i0 = it.m.indices[t];
+        const i1 = it.m.indices[t + 1];
+        const i2 = it.m.indices[t + 2];
+        const x0 = it.sx[i0], y0 = it.sy[i0], x1 = it.sx[i1], y1 = it.sy[i1], x2 = it.sx[i2], y2 = it.sy[i2];
+        const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2)));
+        const maxX = Math.min(outW - 1, Math.ceil(Math.max(x0, x1, x2)));
+        const minY = Math.max(0, Math.floor(Math.min(y0, y1, y2)));
+        const maxY = Math.min(outH - 1, Math.ceil(Math.max(y0, y1, y2)));
+        const area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+        if (Math.abs(area) < 1e-4) continue;
+        const inv = 1 / area;
+        const u0 = it.m.uv[i0 * 2] * size, v0 = it.m.uv[i0 * 2 + 1] * size;
+        const u1 = it.m.uv[i1 * 2] * size, v1 = it.m.uv[i1 * 2 + 1] * size;
+        const u2 = it.m.uv[i2 * 2] * size, v2 = it.m.uv[i2 * 2 + 1] * size;
+        for (let py = minY; py <= maxY; py++) {
+          for (let px = minX; px <= maxX; px++) {
+            const w0 = ((x1 - (px + 0.5)) * (y2 - (py + 0.5)) - (y1 - (py + 0.5)) * (x2 - (px + 0.5))) * inv;
+            const w1 = ((x2 - (px + 0.5)) * (y0 - (py + 0.5)) - (y2 - (py + 0.5)) * (x0 - (px + 0.5))) * inv;
+            const w2 = 1 - w0 - w1;
+            if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
+            const tx = Math.max(0, Math.min(size - 1, Math.floor(w0 * u0 + w1 * u1 + w2 * u2)));
+            const ty = Math.max(0, Math.min(size - 1, Math.floor(w0 * v0 + w1 * v1 + w2 * v2)));
+            const a = page[(ty * size + tx) * 4 + 3] / 255;
+            const pix = py * outW + px;
+            if (a > buf[pix]) buf[pix] = a;
+          }
+        }
+      }
+    }
+    maskCache.set(id, buf);
+    return buf;
+  };
+
+  for (const it of items) {
+    const page = pages[it.m.texture];
+    const mask = it.m.mask >= 0 ? getMask(it.m.mask) : null;
+    const isMul = it.m.blendMode === 'multiply';
+    for (let t = 0; t < it.m.indices.length; t += 3) {
+      const i0 = it.m.indices[t];
+      const i1 = it.m.indices[t + 1];
+      const i2 = it.m.indices[t + 2];
+      const x0 = it.sx[i0], y0 = it.sy[i0], x1 = it.sx[i1], y1 = it.sy[i1], x2 = it.sx[i2], y2 = it.sy[i2];
+      const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2)));
+      const maxX = Math.min(outW - 1, Math.ceil(Math.max(x0, x1, x2)));
+      const minY = Math.max(0, Math.floor(Math.min(y0, y1, y2)));
+      const maxY = Math.min(outH - 1, Math.ceil(Math.max(y0, y1, y2)));
+      const area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+      if (Math.abs(area) < 1e-4) continue;
+      const inv = 1 / area;
+      const u0 = it.m.uv[i0 * 2] * size, v0 = it.m.uv[i0 * 2 + 1] * size;
+      const u1 = it.m.uv[i1 * 2] * size, v1 = it.m.uv[i1 * 2 + 1] * size;
+      const u2 = it.m.uv[i2 * 2] * size, v2 = it.m.uv[i2 * 2 + 1] * size;
+      for (let py = minY; py <= maxY; py++) {
+        for (let px = minX; px <= maxX; px++) {
+          const w0 = ((x1 - (px + 0.5)) * (y2 - (py + 0.5)) - (y1 - (py + 0.5)) * (x2 - (px + 0.5))) * inv;
+          const w1 = ((x2 - (px + 0.5)) * (y0 - (py + 0.5)) - (y2 - (py + 0.5)) * (x0 - (px + 0.5))) * inv;
+          const w2 = 1 - w0 - w1;
+          if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
+          const tx = Math.max(0, Math.min(size - 1, Math.floor(w0 * u0 + w1 * u1 + w2 * u2)));
+          const ty = Math.max(0, Math.min(size - 1, Math.floor(w0 * v0 + w1 * v1 + w2 * v2)));
+          const pi = (ty * size + tx) * 4;
+          let sa = (page[pi + 3] / 255) * it.op;
+          if (mask) sa *= mask[py * outW + px];
+          if (sa <= 0.004) continue;
+          const di = ((offY + py) * fullW + offX + px) * 4;
+          if (isMul) {
+            dst[di] = Math.round(dst[di] * (1 - sa + (page[pi] / 255) * sa));
+            dst[di + 1] = Math.round(dst[di + 1] * (1 - sa + (page[pi + 1] / 255) * sa));
+            dst[di + 2] = Math.round(dst[di + 2] * (1 - sa + (page[pi + 2] / 255) * sa));
+          } else {
+            const invA = 1 - sa;
+            dst[di] = Math.round(page[pi] * sa + dst[di] * invA);
+            dst[di + 1] = Math.round(page[pi + 1] * sa + dst[di + 1] * invA);
+            dst[di + 2] = Math.round(page[pi + 2] * sa + dst[di + 2] * invA);
+            dst[di + 3] = 255;
+          }
+        }
+      }
+    }
+  }
+}
+
+function countFlippedTriangles(rig: RuntimeRig): { combos: number; flipped: number } {
+  const baseGrids = rig.warps.map((w) => evalGeo(w.axes, w.frames, {}));
+  const bodyMeshes = rig.meshes.filter((m) => /(body|skirt|neck|arm|outfit|accessory)/i.test(m.id));
+  const canvasW = rig.width;
+  const canvasH = rig.height;
+  const sc = 2 / Math.max(canvasW, canvasH);
+
+  // Cache rest-pose triangle signed areas
+  const restAreas = bodyMeshes.map((m) => {
+    const lp0 = evalGeo(m.axes, m.frames, {});
+    const n = lp0.length / 2;
+    const x0 = new Float32Array(n);
+    const y0 = new Float32Array(n);
+    for (let v = 0; v < n; v++) {
+      const [wx, wy] = mapChain(rig.warps, baseGrids, m.parent, lp0[v * 2], lp0[v * 2 + 1]);
+      x0[v] = (wx / (canvasW * sc) + 0.5) * canvasW;
+      y0[v] = (wy / (canvasH * sc) + 0.5) * canvasH;
+    }
+    const areas = new Float32Array(m.indices.length / 3);
+    for (let t = 0; t < m.indices.length; t += 3) {
+      const a = m.indices[t], b = m.indices[t + 1], c = m.indices[t + 2];
+      areas[t / 3] = (x0[b] - x0[a]) * (y0[c] - y0[a]) - (y0[b] - y0[a]) * (x0[c] - x0[a]);
+    }
+    return areas;
+  });
+
+  let combos = 0;
+  let flipped = 0;
+  const xs = [-10, 0, 10];
+  const ys = [-15, -10, 0, 10];
+  for (const z of [10, -10]) {
+    for (const x of xs) {
+      for (const y of ys) {
+        for (const hb of [-1, 0, 1]) {
+          for (const br of [0, 1]) {
+            combos++;
+            const params = { ParamBodyAngleX: x, ParamBodyAngleY: y, ParamBodyAngleZ: z, ParamBreath: br, ParamHairBack: hb };
+            const grids = rig.warps.map((w) => evalGeo(w.axes, w.frames, params));
+            for (let mi = 0; mi < bodyMeshes.length; mi++) {
+              const m = bodyMeshes[mi];
+              const lp = evalGeo(m.axes, m.frames, params);
+              const n = lp.length / 2;
+              const x1 = new Float32Array(n);
+              const y1 = new Float32Array(n);
+              for (let v = 0; v < n; v++) {
+                const [wx, wy] = mapChain(rig.warps, grids, m.parent, lp[v * 2], lp[v * 2 + 1]);
+                x1[v] = (wx / (canvasW * sc) + 0.5) * canvasW;
+                y1[v] = (wy / (canvasH * sc) + 0.5) * canvasH;
+              }
+              const rA = restAreas[mi];
+              for (let t = 0; t < m.indices.length; t += 3) {
+                const a = m.indices[t], b = m.indices[t + 1], c = m.indices[t + 2];
+                const area1 = (x1[b] - x1[a]) * (y1[c] - y1[a]) - (y1[b] - y1[a]) * (x1[c] - x1[a]);
+                if (rA[t / 3] * area1 < -1e-4) flipped++;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return { combos, flipped };
+}
+
+/**
+ * Compile the exact production Cubism RuntimeRig and render:
+ * 1) 12-Node Body XYZ Stress Grid (X ∈ {-10,0,+10} × Y ∈ {-15,-10,0,+10}, Z = +10)
+ * 2) 4-Panel Torso/Bodice/Waist Seam Close-Ups (covering both X=-10 and symmetric X=+10!)
+ * 3) 4-Panel Head Yaw/Pitch Audit (X=-30 | X=0 | X=+30 | Pitch Y=-30)
+ */
+export function generateRigQaAudit(
+  input: CubismPackageInput,
+  activeToggles: Record<string, number> = {}
+): RigQaReport {
+  const { width, height } = input;
+  const lm = normalizeLandmarks(input.landmarks);
+  const repaired = repairDecomposedParts(input.parts, width, height);
+  const expanded = expandVolumetricSubparts(repaired, width, height, lm);
+  const layers = visibleLayers({ ...input, parts: expanded }, lm);
+  const { tiles, size, pages: pageCount } = packAtlas(layers);
+  const pages = Array.from({ length: pageCount }, (_, p) => drawAtlasPage(tiles, p, size, width));
+  const rig = buildRuntimeRig(width, height, lm, tiles, size, { maxYawDeg: input.maxYawDeg });
+
+  const { combos, flipped } = countFlippedTriangles(rig);
+
+  // Auto-frame crops from landmarks
+  const bodyCrop = {
+    x0: Math.max(0, lm.headCenter.x - Math.max(0.28, lm.bustCenter.w * 2.0)),
+    x1: Math.min(1, lm.headCenter.x + Math.max(0.28, lm.bustCenter.w * 2.0)),
+    y0: Math.max(0, lm.headCenter.y - lm.faceRadius.ry * 2.0),
+    y1: Math.min(1, Math.max(0.86, lm.bustCenter.y + lm.bustCenter.h * 4.2)),
+  };
+  const seamCrop = {
+    x0: Math.max(0, lm.bustCenter.x - Math.max(0.22, lm.bustCenter.w * 1.55)),
+    x1: Math.min(1, lm.bustCenter.x + Math.max(0.22, lm.bustCenter.w * 1.55)),
+    y0: Math.max(0, lm.headPivot.y - lm.faceRadius.ry * 0.25),
+    y1: Math.min(1, lm.bustCenter.y + Math.max(0.26, lm.bustCenter.h * 2.65)),
+  };
+  const headCrop = {
+    x0: Math.max(0, lm.headCenter.x - Math.max(0.18, lm.faceRadius.rx * 2.65)),
+    x1: Math.min(1, lm.headCenter.x + Math.max(0.18, lm.faceRadius.rx * 2.65)),
+    y0: Math.max(0, lm.headCenter.y - Math.max(0.14, lm.faceRadius.ry * 2.25)),
+    y1: Math.min(1, lm.headPivot.y + Math.max(0.10, lm.faceRadius.ry * 1.65)),
+  };
+
+  // 1) 12-Node Body XYZ Grid (3x4 = 780x1040)
+  const cw = 260, ch = 260;
+  const gW = cw * 3, gH = ch * 4;
+  const gridRgba = new Uint8ClampedArray(gW * gH * 4);
+  for (let i = 0; i < gridRgba.length; i += 4) {
+    gridRgba[i] = 242; gridRgba[i + 1] = 240; gridRgba[i + 2] = 248; gridRgba[i + 3] = 255;
+  }
+  const xs = [-10, 0, 10];
+  const ys = [-15, -10, 0, 10];
+  for (let r = 0; r < ys.length; r++) {
+    for (let c = 0; c < xs.length; c++) {
+      renderRigCell(
+        rig, pages, size,
+        { ...activeToggles, ParamBodyAngleX: xs[c], ParamBodyAngleY: ys[r], ParamBodyAngleZ: 10, ParamBreath: 0, ParamHairBack: 0.75 },
+        cw, ch, bodyCrop, gridRgba, gW, c * cw, r * ch
+      );
+      fillRect(gridRgba, gW, gH, c * cw, r * ch, cw, 1, 185, 180, 200, 1);
+      fillRect(gridRgba, gW, gH, c * cw, r * ch, 1, ch, 185, 180, 200, 1);
+      const lbl = `X=${xs[c] >= 0 ? '+' : ''}${xs[c]} Y=${ys[r] >= 0 ? '+' : ''}${ys[r]} Z=+10`;
+      drawBadge(gridRgba, gW, gH, c * cw + 6, r * ch + 6, lbl, 1, xs[c] === -10 && ys[r] <= -10 ? [255, 215, 110] : [255, 255, 255]);
+    }
+  }
+
+  // 2) 4-Panel Torso/Waist Seam Close-Ups (1280x360)
+  const zw = 320, zh = 360, zW = zw * 4;
+  const seamRgba = new Uint8ClampedArray(zW * zh * 4);
+  for (let i = 0; i < seamRgba.length; i += 4) {
+    seamRgba[i] = 238; seamRgba[i + 1] = 236; seamRgba[i + 2] = 245; seamRgba[i + 3] = 255;
+  }
+  const seamCases: Array<{ l1: string; l2: string; params: Record<string, number> }> = [
+    { l1: 'X=-10 Y=-10 Z=+10', l2: 'STATIC', params: { ...activeToggles, ParamBodyAngleX: -10, ParamBodyAngleY: -10, ParamBodyAngleZ: 10 } },
+    { l1: 'X=-10 Y=-15 Z=+10', l2: 'SWING=+1 BREATH=1', params: { ...activeToggles, ParamBodyAngleX: -10, ParamBodyAngleY: -15, ParamBodyAngleZ: 10, ParamBreath: 1, ParamHairBack: 1 } },
+    { l1: 'X=+10 Y=-10 Z=-10', l2: 'SWING=-1 SYMMETRIC', params: { ...activeToggles, ParamBodyAngleX: 10, ParamBodyAngleY: -10, ParamBodyAngleZ: -10, ParamHairBack: -1 } },
+    { l1: 'X=+10 Y=-15 Z=+10', l2: 'DEEP BOW', params: { ...activeToggles, ParamBodyAngleX: 10, ParamBodyAngleY: -15, ParamBodyAngleZ: 10, ParamHairBack: 0.5 } },
+  ];
+  for (let i = 0; i < seamCases.length; i++) {
+    renderRigCell(rig, pages, size, seamCases[i].params, zw, zh, seamCrop, seamRgba, zW, i * zw, 0);
+    fillRect(seamRgba, zW, zh, i * zw, 0, 1, zh, 170, 165, 190, 1);
+    drawBadge(seamRgba, zW, zh, i * zw + 8, 8, seamCases[i].l1, 1, [255, 220, 120]);
+    drawBadge(seamRgba, zW, zh, i * zw + 8, 22, seamCases[i].l2, 1, [220, 240, 255]);
+  }
+
+  // 3) 4-Panel Head Yaw/Pitch Audit (1280x340)
+  const hw = 320, hh = 340, hW = hw * 4;
+  const headRgba = new Uint8ClampedArray(hW * hh * 4);
+  for (let i = 0; i < headRgba.length; i += 4) {
+    headRgba[i] = 242; headRgba[i + 1] = 240; headRgba[i + 2] = 249; headRgba[i + 3] = 255;
+  }
+  const headCases: Array<{ l: string; params: Record<string, number> }> = [
+    { l: 'HEAD X=-30', params: { ...activeToggles, ParamAngleX: -30, ParamEyeBallX: -0.6 } },
+    { l: 'HEAD X=0', params: { ...activeToggles, ParamAngleX: 0 } },
+    { l: 'HEAD X=+30', params: { ...activeToggles, ParamAngleX: 30, ParamEyeBallX: 0.6 } },
+    { l: 'PITCH Y=-30', params: { ...activeToggles, ParamAngleY: -30, ParamBodyAngleY: -6, ParamEyeBallY: -0.6 } },
+  ];
+  for (let i = 0; i < headCases.length; i++) {
+    renderRigCell(rig, pages, size, headCases[i].params, hw, hh, headCrop, headRgba, hW, i * hw, 0);
+    fillRect(headRgba, hW, hh, i * hw, 0, 1, hh, 170, 165, 190, 1);
+    drawBadge(headRgba, hW, hh, i * hw + 8, 8, headCases[i].l, 1, [255, 255, 255]);
+  }
+
+  const bodyYParam = rig.parameters.find((p) => p.id === 'ParamBodyAngleY');
+  const toggleParams = Array.from(
+    new Set(layers.map((l) => l.part.toggleParam).filter((s): s is string => Boolean(s)))
+  );
+
+  return {
+    grid12: { width: gW, height: gH, rgba: gridRgba },
+    seamZoom: { width: zW, height: zh, rgba: seamRgba },
+    head4Angle: { width: hW, height: hh, rgba: headRgba },
+    stats: {
+      layerCount: layers.length,
+      warpCount: rig.warps.length,
+      bodyYKeys: bodyYParam ? [...bodyYParam.keys] : [],
+      combosChecked: combos,
+      flippedTriangles: flipped,
+      rigidWarpCount: rig.warps.filter((w) => w.id.startsWith('WarpBodyRigid')).length,
+      toggleParams,
+    },
+  };
+}

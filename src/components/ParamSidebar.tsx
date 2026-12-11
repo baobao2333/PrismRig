@@ -1,11 +1,19 @@
 import React, { useState } from 'react';
-import { RotateCcw, Sliders, Wind, Smile } from 'lucide-react';
+import { RotateCcw, Sliders, Wind, Smile, Sparkles } from 'lucide-react';
 import type { RigParams } from '../types/rig';
+
+export interface ToggleControlItem {
+  id: string;
+  label: string;
+  value: number;
+}
 
 interface ParamSidebarProps {
   params: RigParams;
   liveParams: RigParams;
+  toggles?: ToggleControlItem[];
   onParamChange: <K extends keyof RigParams>(key: K, value: RigParams[K]) => void;
+  onToggleChange?: (paramId: string, value: number) => void;
   onResetParams: () => void;
 }
 
@@ -85,7 +93,9 @@ const FaderRow: React.FC<FaderRowProps> = ({
 export const ParamSidebar: React.FC<ParamSidebarProps> = ({
   params,
   liveParams,
+  toggles = [],
   onParamChange,
+  onToggleChange,
   onResetParams,
 }) => {
   const [tab, setTab] = useState<InspectorTab>('all');
@@ -140,6 +150,43 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
 
       {/* Scrollable Parameter Cards */}
       <div className="flex-1 overflow-y-auto atelier-scroll p-3 space-y-3">
+        {toggles.length > 0 && onToggleChange && (
+          <section className="rounded-xl border border-[#DCE4FA] bg-white p-3.5 shadow-[0_1px_2px_rgba(26,25,23,0.03)]">
+            <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-[#F1EDE5]">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#254EDB] flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" />
+                VTS 按键开关 · TOGGLES
+              </h3>
+              <span className="font-mono-num text-[10px] text-[#9E978D]">{toggles.length} 项</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {toggles.map((tg) => {
+                const active = tg.value > 0.5;
+                return (
+                  <button
+                    key={tg.id}
+                    type="button"
+                    onClick={() => onToggleChange(tg.id, active ? 0 : 1)}
+                    title={tg.id}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition flex items-center justify-between gap-1 cursor-pointer ${
+                      active
+                        ? 'border-[#254EDB] bg-[#EEF2FD] text-[#254EDB] shadow-xs'
+                        : 'border-[#E5E0D6] bg-[#FAF8F4] text-[#4C4843] hover:border-[#C9C2B6]'
+                    }`}
+                  >
+                    <span className="truncate">{tg.label}</span>
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        active ? 'bg-[#254EDB]' : 'bg-[#D0C9BD]'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {showFace && (
           <>
             <section className="rounded-xl border border-[#E5E0D6] bg-white p-3.5 shadow-[0_1px_2px_rgba(26,25,23,0.03)]">
@@ -274,9 +321,21 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
                 <Wind className="w-3.5 h-3.5" />
                 躯干与物理演算 · BODY &amp; PHYSICS
               </h3>
+              <button
+                type="button"
+                title="一键切换到三轴极端压力姿态 (X=-10, Y=-15, Z=+10)"
+                onClick={() => {
+                  onParamChange('bodyAngleX', -10);
+                  onParamChange('bodyAngleY', -15);
+                  onParamChange('bodyAngleZ', 10);
+                }}
+                className="rounded border border-[#F3D2C3] bg-[#FFF6F2] hover:bg-[#FFEAE0] px-1.5 py-0.5 text-[9.5px] font-medium text-[#C2410C] transition cursor-pointer"
+              >
+                极值测试
+              </button>
             </div>
             <FaderRow
-              label="身体重心"
+              label="身体转身"
               paramCode="BodyX"
               value={params.bodyAngleX}
               liveValue={liveParams.bodyAngleX}
@@ -286,6 +345,18 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
               decimals={1}
               warm
               onChange={(v) => onParamChange('bodyAngleX', v)}
+            />
+            <FaderRow
+              label="身体俯仰"
+              paramCode="BodyY"
+              value={params.bodyAngleY ?? 0}
+              liveValue={liveParams.bodyAngleY ?? 0}
+              min={-15}
+              max={10}
+              step={0.1}
+              decimals={1}
+              warm
+              onChange={(v) => onParamChange('bodyAngleY', v)}
             />
             <FaderRow
               label="身体扭转"

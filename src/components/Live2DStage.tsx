@@ -364,12 +364,21 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       sp.mouthOpenY += (target.mouthOpenY - sp.mouthOpenY) * lerpFast;
       sp.cheekBlush += (target.cheekBlush - sp.cheekBlush) * lerpMed;
       sp.bodyAngleX += (target.bodyAngleX - sp.bodyAngleX) * lerpHead;
+      sp.bodyAngleY = (sp.bodyAngleY ?? 0) + ((target.bodyAngleY ?? 0) - (sp.bodyAngleY ?? 0)) * lerpHead;
       sp.bodyAngleZ += (target.bodyAngleZ - sp.bodyAngleZ) * lerpHead;
       sp.breath += (target.breath - sp.breath) * lerpMed;
       sp.physicsStrength = target.physicsStrength;
       sp.bustPhysics = target.bustPhysics;
       sp.hairPhysics = target.hairPhysics;
       sp.wind += (target.wind - sp.wind) * lerpMed;
+      const targetToggles = target.toggleValues ?? {};
+      const nextToggles: Record<string, number> = { ...(sp.toggleValues ?? {}) };
+      for (const key of new Set([...Object.keys(nextToggles), ...Object.keys(targetToggles)])) {
+        const cur = nextToggles[key] ?? 0;
+        const dst = targetToggles[key] ?? 0;
+        nextToggles[key] = Math.abs(dst - cur) < 0.005 ? dst : cur + (dst - cur) * lerpFast;
+      }
+      sp.toggleValues = nextToggles;
 
       // Advance spring-damper pendulum physics
       stepPhysics(physicsRef.current, sp, dt, s.physicsEnabled);

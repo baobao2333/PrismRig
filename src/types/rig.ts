@@ -65,12 +65,15 @@ export interface RigParams {
 
   // Body & Physics Controls
   bodyAngleX: number; // -10 .. 10
+  bodyAngleY: number; // -15 .. 10 (deep forward lean to -15)
   bodyAngleZ: number; // -10 .. 10
   breath: number; // 0 .. 1
   physicsStrength: number; // 0 .. 2
   bustPhysics: number; // 0 .. 1
   hairPhysics: number; // 0 .. 1
   wind: number; // 0 .. 2
+  /** Active values (0..1) for model-specific VTS toggle/expression parameters (e.g. ParamToggleCloak). */
+  toggleValues?: Record<string, number>;
 }
 
 export interface Point2D {
@@ -120,6 +123,18 @@ export interface RigPart {
   source: 'nano-banana-3' | 'local-smart' | 'preset';
   promptHint?: string;
   alignmentWarning?: string;
+  /** Optional Cubism blend mode (`normal`, `additive` / 加算, `multiply` / 乘算). */
+  blendMode?: 'normal' | 'additive' | 'multiply';
+  /** Keep torso accessory/belt/brooch rigid (affine tangent lock) under extreme 3-axis Body XYZ. */
+  rigid?: boolean;
+  /** Optional VTS toggle/expression parameter ID (0..1) that controls this part's visibility. */
+  toggleParam?: string;
+  /** Friendly display label for the VTS toggle parameter / .exp3.json expression. */
+  toggleLabel?: string;
+  /** Default state of toggleParam (0 = off by default, 1 = on by default). */
+  toggleDefault?: number;
+  /** Toggle parameter IDs that fade this part out when active (mutual exclusion). */
+  hideOnToggleParams?: string[];
 }
 
 export interface AvatarModel {

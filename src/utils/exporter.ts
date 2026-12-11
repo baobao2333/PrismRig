@@ -82,7 +82,7 @@ export async function exportRigLayersPsd(model: AvatarModel): Promise<void> {
   triggerDownload(blob, `${sanitizeFileStem(model.name)}_layers.psd`);
 }
 
-async function loadCubismInput(model: AvatarModel): Promise<CubismPackageInput> {
+export async function loadCubismInputFromModel(model: AvatarModel): Promise<CubismPackageInput> {
   const sortedParts = [...model.parts].sort((a, b) => a.zIndex - b.zIndex);
   if (sortedParts.length === 0) {
     throw new Error('当前模型没有可导出的图层。');
@@ -121,6 +121,12 @@ async function loadCubismInput(model: AvatarModel): Promise<CubismPackageInput> 
       physicsWeight: part.physicsWeight,
       followHead: part.followHead,
       pivot: part.pivot,
+      blendMode: part.blendMode,
+      rigid: part.rigid,
+      toggleParam: part.toggleParam,
+      toggleLabel: part.toggleLabel,
+      toggleDefault: part.toggleDefault,
+      hideOnToggleParams: part.hideOnToggleParams,
     };
   });
 
@@ -128,7 +134,7 @@ async function loadCubismInput(model: AvatarModel): Promise<CubismPackageInput> 
 }
 
 export async function exportCubismPackageZip(model: AvatarModel): Promise<void> {
-  const { zip } = buildCubismEditorPackage(await loadCubismInput(model));
+  const { zip } = buildCubismEditorPackage(await loadCubismInputFromModel(model));
   const content = await zip.generateAsync({ type: 'blob' });
   triggerDownload(content, `${sanitizeFileStem(model.name)}_cubism_vts.zip`);
 }
@@ -147,7 +153,7 @@ async function encodeAtlasPng(pixels: Uint8ClampedArray<ArrayBuffer>, size: numb
 
 export async function exportVtsPackageZip(model: AvatarModel): Promise<void> {
   const { buildVtsPackage } = await import('./vts/package');
-  const { zip } = await buildVtsPackage(await loadCubismInput(model), encodeAtlasPng);
+  const { zip } = await buildVtsPackage(await loadCubismInputFromModel(model), encodeAtlasPng);
   const content = await zip.generateAsync({ type: 'blob' });
   triggerDownload(content, `${sanitizeFileStem(model.name)}_vts.zip`);
 }

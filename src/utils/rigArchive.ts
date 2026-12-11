@@ -129,6 +129,16 @@ async function writeModelToZipFolder(folder: JSZip, model: AvatarModel): Promise
       visible: part.visible,
       source: part.source,
       ...(part.promptHint ? { promptHint: part.promptHint } : {}),
+      ...(part.blendMode ? { blendMode: part.blendMode } : {}),
+      ...(part.rigid ? { rigid: true } : {}),
+      ...(part.toggleParam
+        ? {
+            toggleParam: part.toggleParam,
+            toggleLabel: part.toggleLabel,
+            toggleDefault: part.toggleDefault ?? 0,
+          }
+        : {}),
+      ...(part.hideOnToggleParams?.length ? { hideOnToggleParams: part.hideOnToggleParams } : {}),
     });
   }
 
@@ -391,6 +401,17 @@ async function parseSingleModelFromZip(
       followHead: asNumber(rawPart?.followHead, 1),
       source: normalizeSource(rawPart?.source),
       promptHint: typeof rawPart?.promptHint === 'string' ? rawPart.promptHint : undefined,
+      blendMode:
+        rawPart?.blendMode === 'multiply' || rawPart?.blendMode === 'additive' || rawPart?.blendMode === 'normal'
+          ? rawPart.blendMode
+          : undefined,
+      rigid: typeof rawPart?.rigid === 'boolean' ? rawPart.rigid : undefined,
+      toggleParam: typeof rawPart?.toggleParam === 'string' && rawPart.toggleParam.trim() ? rawPart.toggleParam.trim() : undefined,
+      toggleLabel: typeof rawPart?.toggleLabel === 'string' && rawPart.toggleLabel.trim() ? rawPart.toggleLabel.trim() : undefined,
+      toggleDefault: typeof rawPart?.toggleDefault === 'number' ? rawPart.toggleDefault : undefined,
+      hideOnToggleParams: Array.isArray(rawPart?.hideOnToggleParams)
+        ? rawPart.hideOnToggleParams.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+        : undefined,
     });
   }
 
@@ -466,6 +487,17 @@ function parseSingleModelFromJson(rawText: string, fallbackName: string): Avatar
       followHead: asNumber(rawPart?.followHead, 1),
       source: normalizeSource(rawPart?.source),
       promptHint: typeof rawPart?.promptHint === 'string' ? rawPart.promptHint : undefined,
+      blendMode:
+        rawPart?.blendMode === 'multiply' || rawPart?.blendMode === 'additive' || rawPart?.blendMode === 'normal'
+          ? rawPart.blendMode
+          : undefined,
+      rigid: typeof rawPart?.rigid === 'boolean' ? rawPart.rigid : undefined,
+      toggleParam: typeof rawPart?.toggleParam === 'string' && rawPart.toggleParam.trim() ? rawPart.toggleParam.trim() : undefined,
+      toggleLabel: typeof rawPart?.toggleLabel === 'string' && rawPart.toggleLabel.trim() ? rawPart.toggleLabel.trim() : undefined,
+      toggleDefault: typeof rawPart?.toggleDefault === 'number' ? rawPart.toggleDefault : undefined,
+      hideOnToggleParams: Array.isArray(rawPart?.hideOnToggleParams)
+        ? rawPart.hideOnToggleParams.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+        : undefined,
     }));
 
   if (parts.length === 0) {
@@ -502,7 +534,14 @@ export type ImportBundleResult =
  */
 export async function importRigFromFile(file: File): Promise<ImportBundleResult> {
   const lowerName = file.name.toLowerCase();
-  const baseName = file.name.replace(/(_parts)?\.(zip|json)$/i, '') || '导入角色';
+  const baseName = file.name.replace(/(_parts)?\.(zip|json|psd)$/i, '') || '导入角色';
+
+  if (lowerName.endsWith('.psd')) {
+    const { importPsdToAvatarModel } = await import('./psdImporter');
+    const buf = await file.arrayBuffer();
+    const model = await importPsdToAvatarModel(buf, file.name);
+    return { kind: 'single', model };
+  }
 
   if (lowerName.endsWith('.json')) {
     const text = await file.text();

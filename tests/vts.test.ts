@@ -13,6 +13,9 @@ import { writeMoc3 } from '../src/utils/vts/moc3.js';
 import { buildVtsPackage } from '../src/utils/vts/package.js';
 import { defringePartRgba, repairDecomposedParts } from '../src/utils/vts/repair.js';
 import { buildRuntimeRig } from '../src/utils/vts/rig.js';
+import { generateRigQaAudit } from '../src/utils/vts/auditSheet.js';
+import { importPsdToAvatarModel } from '../src/utils/psdImporter.js';
+import { buildGroupedPsd } from '../src/utils/psdBuilder.js';
 import { ThinPlateSpline2D, computeHairLockDepth, extractHeadContour } from '../src/utils/vts/tps.js';
 
 test('the CLI converts a legacy layer bundle into a self-contained animated model', async (t) => {
@@ -784,4 +787,110 @@ test('3D Body XYZ supports deep forward lean Y=-15, multi-layer body depth warps
   const yAtMinus10 = sampleShoulderY(1 + 1 * 3 + 12);
   const yAtZero = sampleShoulderY(1 + 2 * 3 + 12);
   assert.ok(yAtMinus15 > yAtMinus10 && yAtMinus10 > yAtZero, `Expected monotonic forward lean drop: Y=-15 (${yAtMinus15}) > Y=-10 (${yAtMinus10}) > Y=0 (${yAtZero})`);
+});
+
+test('browser commercial PSD importer auto-classifies roles, rigid accents, multiply shadows, toggles, and landmarks', async () => {
+  const width = 120;
+  const height = 160;
+  const box = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * width + x) * 4;
+        rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+      }
+    }
+    return rgba;
+  };
+  const psdBytes = buildGroupedPsd({
+    width,
+    height,
+    nodes: [
+      {
+        name: '全身',
+        children: [
+          {
+            name: '躯干',
+            children: [
+              { name: '左臂', rgba: box(24, 62, 42, 112, 248, 222, 212) },
+              { name: '右臂', rgba: box(78, 62, 96, 112, 248, 222, 212) },
+              { name: '脖子', rgba: box(52, 46, 68, 62, 250, 226, 216) },
+              { name: '躯干', rgba: box(42, 58, 78, 148, 248, 222, 212) },
+            ],
+          },
+          {
+            name: '下层服装',
+            children: [
+              { name: '裙子', rgba: box(32, 92, 88, 134, 100, 110, 170) },
+              { name: '胸部', rgba: box(42, 60, 78, 96, 70, 75, 115) },
+              { name: '腰间蝴蝶结', rgba: box(62, 88, 78, 100, 160, 100, 190) },
+            ],
+          },
+          { name: '斗篷', rgba: box(26, 56, 94, 104, 85, 70, 125), hidden: true },
+          {
+            name: '头',
+            children: [
+              { name: '脸', rgba: box(44, 20, 76, 50, 252, 232, 224) },
+              { name: '前发阴影', rgba: box(46, 22, 74, 34, 180, 150, 165) },
+              { name: '刘海', rgba: box(42, 14, 78, 36, 245, 175, 210) },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const model = await importPsdToAvatarModel(psdBytes, 'TestWitch.psd', {
+    encodeRgbaUrl: async () => 'data:image/png;base64,AA==',
+  });
+
+  assert.equal(model.name, 'TestWitch');
+  assert.ok(model.parts.some((p) => p.role === 'neck'), 'Expected neck layer');
+  assert.ok(model.parts.some((p) => p.role === 'arm_l'), 'Expected arm_l layer');
+  assert.ok(model.parts.some((p) => p.role === 'outfit_inner'), 'Expected bodice/outfit_inner layer');
+  assert.ok(model.parts.some((p) => p.role === 'skirt_front'), 'Expected skirt_front layer');
+  assert.ok(model.parts.some((p) => p.rigid === true), 'Expected rigid torso bow accent');
+  assert.ok(model.parts.some((p) => p.blendMode === 'multiply'), 'Expected multiply hair cast shadow');
+  assert.ok(
+    model.parts.some((p) => p.toggleParam === 'ParamToggleCloak' && p.toggleLabel === '斗篷'),
+    'Expected hidden cloak auto-classified as VTS toggle'
+  );
+  assert.ok(Math.abs(model.landmarks.headCenter.x - 0.5) < 0.05, 'Expected auto-measured face center near 0.5');
+});
+
+test('browser QA audit sheet compiles RuntimeRig, checks 144 extreme Body XYZ combos with zero flips, and renders 3 sheets', () => {
+  const width = 128;
+  const height = 160;
+  const lm = normalizeLandmarks();
+  const rect = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = Math.floor(y0 * height); y < Math.ceil(y1 * height); y++) {
+      for (let x = Math.floor(x0 * width); x < Math.ceil(x1 * width); x++) {
+        const i = (y * width + x) * 4;
+        rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+      }
+    }
+    return rgba;
+  };
+  const report = generateRigQaAudit({
+    name: 'BrowserQATest',
+    width,
+    height,
+    landmarks: lm,
+    parts: [
+      { id: 'body_base', name: 'Body', role: 'body_base', zIndex: 23, rgba: rect(0.36, 0.34, 0.64, 0.88, 240, 215, 205), followHead: 0 },
+      { id: 'skirt', name: 'Skirt', role: 'skirt_front', zIndex: 25, rgba: rect(0.30, 0.50, 0.70, 0.74, 100, 120, 175), followHead: 0, physicsWeight: 0.65 },
+      { id: 'bodice', name: 'Bodice', role: 'outfit_inner', zIndex: 26, rgba: rect(0.38, 0.36, 0.62, 0.54, 70, 75, 115), followHead: 0 },
+      { id: 'bow', name: 'Bow', role: 'accessory', zIndex: 28, rgba: rect(0.48, 0.49, 0.58, 0.55, 165, 95, 190), followHead: 0, rigid: true },
+      { id: 'head', name: 'Head', role: 'head_base', zIndex: 40, rgba: rect(0.40, 0.14, 0.60, 0.32, 252, 232, 224), followHead: 1 },
+    ],
+  });
+
+  assert.equal(report.stats.combosChecked, 144);
+  assert.equal(report.stats.flippedTriangles, 0);
+  assert.deepEqual(report.stats.bodyYKeys, [-15, -10, 0, 10]);
+  assert.equal(report.stats.rigidWarpCount, 1);
+  assert.equal(report.grid12.rgba.length, report.grid12.width * report.grid12.height * 4);
+  assert.equal(report.seamZoom.rgba.length, report.seamZoom.width * report.seamZoom.height * 4);
+  assert.equal(report.head4Angle.rgba.length, report.head4Angle.width * report.head4Angle.height * 4);
 });
