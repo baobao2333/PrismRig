@@ -1383,6 +1383,17 @@ test('buildCubismCmo3Project generates a valid CAFF .cmo3 archive with resolved 
     { id: 'iris_l', name: '左虹膜', role: 'eye_iris_l', zIndex: 44, rgba: fillBox(66, 61, 72, 67, 195, 55, 85), followHead: 1 },
     { id: 'bangs', name: '前发刘海', role: 'front_hair', zIndex: 60, rgba: fillBox(54, 34, 106, 64, 90, 70, 120), followHead: 1 },
     {
+      id: 'ear_l',
+      name: '左兔耳(按键开关)',
+      role: 'bunny_ear',
+      zIndex: 62,
+      rgba: fillBox(58, 12, 72, 38, 248, 200, 224),
+      followHead: 1,
+      toggleParam: 'ParamToggleEar',
+      toggleLabel: '兔耳开关',
+      toggleDefault: 0,
+    },
+    {
       id: 'cloak',
       name: '斗篷(按键开关)',
       role: 'accessory',
@@ -1481,11 +1492,31 @@ test('buildCubismCmo3Project generates a valid CAFF .cmo3 archive with resolved 
 
   assert.ok(xmlText.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
   assert.ok(xmlText.includes('<CWarpDeformerSource '));
+  assert.ok(xmlText.includes('<CRotationDeformerSource '), 'Expected 头-Z轴 CRotationDeformerSource neck rotation deformer');
+  assert.ok(xmlText.includes('<CWarpDeformerBezierExtension>'), 'Expected Cubism Bezier edit levels 2 & 3 on Warp deformers');
   assert.ok(xmlText.includes('<CArtMeshSource '));
   assert.ok(xmlText.includes('v="MULTIPLY"'), 'Expected multiply blend mode to map to ColorComposition MULTIPLY');
   assert.ok(xmlText.includes('斗篷(按键开关)'), 'Expected Chinese layer localName to be preserved');
+  assert.ok(xmlText.includes('<s xs.n="localName">头-Z轴</s>'), 'Expected commercial Chinese deformer localName');
+  assert.ok(xmlText.includes('<s xs.n="localName">脸-九轴</s>'), 'Expected commercial Chinese face 9-axis deformer');
+  assert.ok(xmlText.includes('<s xs.n="localName">前发</s>'), 'Expected semantic nested Part folder hierarchy');
+  assert.ok(xmlText.includes('<s xs.n="name">头部九轴</s>'), 'Expected organized CParameterGroup folder');
+  assert.ok(xmlText.includes('idstr="ParamGroupRoot"'), 'Expected Cubism canonical ParamGroupRoot identifier');
+  assert.ok(xmlText.includes('<s xs.n="localName">兔耳开关-开关</s>'), 'Expected Switch Warp for default-off bunny ear toggle');
+  const earMeshBlock = xmlText.split('<CArtMeshSource ').find((blk) => blk.includes('<s xs.n="localName">左兔耳(按键开关)</s>'));
+  assert.ok(earMeshBlock, 'Expected bunny ear CArtMeshSource');
+  assert.ok(
+    !earMeshBlock.includes('<f xs.n="opacity">0.0</f>'),
+    'Default-off toggle mesh with dynamic drawOrder must keep intrinsic 1.0 ArtMesh opacity under its Switch Warp'
+  );
   assert.ok(xmlText.includes('角度 X'), 'Expected localized Cubism parameter label to be preserved');
   assert.match(xmlText, /<carray_list xs\.n="clipGuidList" count="1">\s*<CDrawableGuid xs\.ref="#\d+" \/>/);
+
+  // Every KeyformGridSource must bind at most 2 parameters (commercial Cubism orthogonal 1D/2D rule)
+  for (const m of xmlText.matchAll(/<array_list xs\.n="keyformBindings" count="(\d+)"/g)) {
+    const bindCount = Number(m[1]);
+    assert.ok(bindCount <= 2, `Expected orthogonal <=2 parameter bindings per deformer/mesh, got ${bindCount}`);
+  }
 
   const ids = new Set<string>();
   for (const m of xmlText.matchAll(/\bxs\.id="(#\d+)"/g)) {
