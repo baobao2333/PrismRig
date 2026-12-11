@@ -25,6 +25,8 @@ export interface CubismPartSource {
   toggleDefault?: number;
   /** Optional toggle parameter IDs that fade this part out when active (e.g. normal mouth hidden by Cry/Smug). */
   hideOnToggleParams?: string[];
+  /** Keep this body accessory/belt/brooch rigid (affine tangent lock) under extreme 3-axis Body XYZ. */
+  rigid?: boolean;
 }
 
 export interface CubismPackageInput {
@@ -606,6 +608,7 @@ export function buildVTubeStudioTemplateJson(modelId: string, displayName: strin
       param('Mouth Open', 'MouthOpen', 'ParamMouthOpenY', 0, 1, 0, 1, 6),
       param('Mouth Smile', 'MouthSmile', 'ParamMouthForm', 0, 1, -1, 1, 15),
       param('Body Rotation X', 'FaceAngleX', 'ParamBodyAngleX', -30, 30, -10, 10, 20),
+      param('Body Rotation Y', 'FaceAngleY', 'ParamBodyAngleY', -30, 30, -15, 10, 20),
       param('Body Rotation Z', 'FaceAngleZ', 'ParamBodyAngleZ', -30, 30, -10, 10, 20),
       param('Auto Breath', 'Breathe', 'ParamBreath', 0, 1, 0, 1, 0),
     ],

@@ -713,3 +713,75 @@ test('native VTS toggle parameters generate Cubism exp3.json expressions, cdi3 t
     'Expected toggle display name in cdi3.json'
   );
 });
+
+test('3D Body XYZ supports deep forward lean Y=-15, multi-layer body depth warps, rigid-soft separation, and physicsWeight scaling', () => {
+  const width = 160;
+  const height = 200;
+  const lm = normalizeLandmarks();
+  const rect = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = Math.floor(y0 * height); y < Math.ceil(y1 * height); y++) {
+      for (let x = Math.floor(x0 * width); x < Math.ceil(x1 * width); x++) {
+        const i = (y * width + x) * 4;
+        rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+      }
+    }
+    return rgba;
+  };
+  const parts: CubismPartSource[] = [
+    { id: 'back_collar', name: 'BackCollar', role: 'skirt_back', zIndex: 18, rgba: rect(0.36, 0.30, 0.64, 0.45, 90, 90, 120), followHead: 0, physicsWeight: 0 },
+    { id: 'arm_l', name: 'ArmL', role: 'arm_l', zIndex: 20, rgba: rect(0.28, 0.34, 0.40, 0.64, 240, 210, 200), followHead: 0 },
+    { id: 'arm_r', name: 'ArmR', role: 'arm_r', zIndex: 21, rgba: rect(0.60, 0.34, 0.72, 0.64, 240, 210, 200), followHead: 0 },
+    { id: 'base', name: 'BodyBase', role: 'body_base', zIndex: 23, rgba: rect(0.38, 0.32, 0.62, 0.88, 245, 220, 210), followHead: 0 },
+    { id: 'skirt', name: 'Skirt', role: 'skirt_front', zIndex: 25, rgba: rect(0.32, 0.50, 0.68, 0.74, 100, 110, 160), followHead: 0, physicsWeight: 0.7 },
+    { id: 'bodice', name: 'Bodice', role: 'outfit_inner', zIndex: 26, rgba: rect(0.39, 0.34, 0.61, 0.54, 70, 75, 110), followHead: 0 },
+    { id: 'waist_bow', name: 'WaistBow', role: 'accessory', zIndex: 28, rgba: rect(0.48, 0.49, 0.60, 0.56, 140, 100, 180), followHead: 0, rigid: true },
+    { id: 'shawl', name: 'Shawl', role: 'outfit_outer', zIndex: 29, rgba: rect(0.34, 0.31, 0.66, 0.46, 80, 85, 130), followHead: 0 },
+    { id: 'head', name: 'Head', role: 'head_base', zIndex: 40, rgba: rect(0.40, 0.14, 0.60, 0.32, 252, 232, 224), followHead: 1 },
+  ];
+  const layers = visibleLayers({ name: 'BodyXYZ3D', width, height, landmarks: lm, parts }, lm);
+  const { tiles, size } = packAtlas(layers);
+  const rig = buildRuntimeRig(width, height, lm, tiles, size);
+
+  // 1. ParamBodyAngleY supports full deep forward lean [-15, -10, 0, 10]
+  const bodyY = rig.parameters.find((p) => p.id === 'ParamBodyAngleY')!;
+  assert.deepEqual(bodyY.keys, [-15, -10, 0, 10]);
+
+  // 2. All 2.5D body child warps and rigid torso accent warp are created
+  const warpIds = new Set(rig.warps.map((w) => w.id));
+  for (const expected of ['WarpBody', 'WarpBodyBack', 'WarpBodyArmL', 'WarpBodyArmR', 'WarpBodyChest', 'WarpBodyOuter', 'WarpBodySkirt', 'WarpBodyRigid0']) {
+    assert.ok(warpIds.has(expected), `Expected warp ${expected} to be present`);
+  }
+
+  // 3. Back collar with physicsWeight=0 has NO runaway ParamHairBack sway binding
+  const backCollarMesh = rig.meshes.find((m) => m.id.includes('skirt_back'))!;
+  assert.equal(backCollarMesh.axes.length, 0, 'Zero-physicsWeight back collar should not sway with ParamHairBack');
+
+  // 4. Rigid waist bow binds to WarpBodyRigid0 with zero hair sway and stays strictly affine (collinear grid rows!)
+  const bowMesh = rig.meshes.find((m) => m.id.includes('accessory'))!;
+  assert.equal(rig.warps[bowMesh.parent].id, 'WarpBodyRigid0');
+  assert.equal(bowMesh.axes.length, 0, 'Rigid torso accent must not wiggle with ParamHairFront');
+  const rigidWarp = rig.warps[bowMesh.parent];
+  // Check collinearity on the worst-case frame (X=-10, Y=-15, Z=+10, Breath=0):
+  // indices in combinations([X, Y, Z, Breath]): X=0 (-10), Y=0 (-15), Z=2 (+10), Breath=0 -> 0 + 0*3 + 2*12 = 24
+  const worstFrame = rigidWarp.frames[24];
+  const cols = rigidWarp.columns + 1;
+  const p0 = [worstFrame[(2 * cols + 0) * 2], worstFrame[(2 * cols + 0) * 2 + 1]];
+  const pMid = [worstFrame[(2 * cols + 2) * 2], worstFrame[(2 * cols + 2) * 2 + 1]];
+  const pEnd = [worstFrame[(2 * cols + 4) * 2], worstFrame[(2 * cols + 4) * 2 + 1]];
+  const midErr = Math.hypot(pMid[0] - (p0[0] + pEnd[0]) * 0.5, pMid[1] - (p0[1] + pEnd[1]) * 0.5);
+  assert.ok(midErr < 1e-5, `Rigid torso accent must remain strictly straight/non-wavy (err=${midErr})`);
+
+  // 5. Deep forward lean Y=-15 drops shoulders measurably deeper than Y=-10
+  const bodyWarp = rig.warps[0];
+  const sampleShoulderY = (frameIdx: number) => {
+    const r = Math.round(bodyWarp.rows * 0.35);
+    const c = Math.round(bodyWarp.columns * 0.5);
+    return bodyWarp.frames[frameIdx][(r * (bodyWarp.columns + 1) + c) * 2 + 1];
+  };
+  // X=0 (idx 1), Z=0 (idx 1), Breath=0 (idx 0): frame = 1 + yIdx*3 + 1*12
+  const yAtMinus15 = sampleShoulderY(1 + 0 * 3 + 12);
+  const yAtMinus10 = sampleShoulderY(1 + 1 * 3 + 12);
+  const yAtZero = sampleShoulderY(1 + 2 * 3 + 12);
+  assert.ok(yAtMinus15 > yAtMinus10 && yAtMinus10 > yAtZero, `Expected monotonic forward lean drop: Y=-15 (${yAtMinus15}) > Y=-10 (${yAtMinus10}) > Y=0 (${yAtZero})`);
+});

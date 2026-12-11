@@ -23,6 +23,7 @@ interface ManifestPart {
   toggleLabel?: string;
   toggleDefault?: number;
   hideOnToggleParams?: string[];
+  rigid?: boolean;
 }
 
 function resampleRgbaBilinear(
@@ -192,6 +193,7 @@ export async function convertRigToCubismPackage(
     toggleLabel: meta.toggleLabel,
     toggleDefault: meta.toggleDefault,
     hideOnToggleParams: meta.hideOnToggleParams,
+    rigid: meta.rigid,
     view: 'front',
   }));
 
