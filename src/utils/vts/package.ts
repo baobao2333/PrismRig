@@ -210,18 +210,57 @@ export async function buildVtsPackage(input: CubismPackageInput, encodePng: Enco
     folder.file(path, await encodePng(pixels, size));
     textures.push(path);
   }
+  // Collect distinct toggle/expression parameters declared on parts to emit native Cubism .exp3.json expressions!
+  const toggleSpecs = new Map<string, { id: string; name: string }>();
+  for (const layer of layers) {
+    if (!layer.part.toggleParam) continue;
+    const paramId = layer.part.toggleParam.startsWith('Param')
+      ? layer.part.toggleParam
+      : `Param${layer.part.toggleParam}`;
+    if (!ids.has(paramId) || toggleSpecs.has(paramId)) continue;
+    toggleSpecs.set(paramId, {
+      id: paramId,
+      name: layer.part.toggleLabel?.trim() || paramId.slice(5),
+    });
+  }
+  const expressions: Array<{ Name: string; File: string }> = [];
+  for (const spec of toggleSpecs.values()) {
+    const relFile = `expressions/${spec.id}.exp3.json`;
+    folder.file(
+      relFile,
+      JSON.stringify(
+        {
+          Type: 'Live2D Expression',
+          FadeInTime: 0.25,
+          FadeOutTime: 0.25,
+          Parameters: [{ Id: spec.id, Value: 1, Blend: 'Overwrite' }],
+        },
+        null,
+        2
+      )
+    );
+    expressions.push({ Name: spec.name, File: relFile });
+  }
+
   if (physics.PhysicsSettings.length) json('physics3', physics);
   json('cdi3', {
     Version: 3,
-    Parameters: rig.parameters.map(({ id }) => ({ Id: id, GroupId: '', Name: id.slice(5) })),
-    ParameterGroups: [],
+    Parameters: rig.parameters.map(({ id: pId }) => ({
+      Id: pId,
+      GroupId: toggleSpecs.has(pId) ? 'ParamGroupToggles' : '',
+      Name: toggleSpecs.get(pId)?.name || pId.slice(5),
+    })),
+    ParameterGroups: toggleSpecs.size
+      ? [{ Id: 'ParamGroupToggles', GroupId: '', Name: '表情与配件开关' }]
+      : [],
     Parts: rig.meshes.map((mesh, i) => ({ Id: `Part${mesh.id}`, Name: layers[i].part.name })),
   });
   const groups = [
     { Target: 'Parameter', Name: 'EyeBlink', Ids: ['ParamEyeLOpen', 'ParamEyeROpen'].filter((key) => ids.has(key)) },
     { Target: 'Parameter', Name: 'LipSync', Ids: ['ParamMouthOpenY'].filter((key) => ids.has(key)) },
   ];
-  // Let VTS create its own per-installation .vtube.json and device-specific tracking setup.
+  // Let VTS create its own per-installation .vtube.json and device-specific tracking setup,
+  // while exposing all toggle expressions natively via FileReferences.Expressions for 1-click VTS hotkeys!
   json('model3', {
     Version: 3,
     FileReferences: {
@@ -229,6 +268,7 @@ export async function buildVtsPackage(input: CubismPackageInput, encodePng: Enco
       Textures: textures,
       Physics: physics.PhysicsSettings.length ? `${id}.physics3.json` : undefined,
       DisplayInfo: `${id}.cdi3.json`,
+      Expressions: expressions.length ? expressions : undefined,
     },
     Groups: groups.filter((group) => group.Ids.length),
     HitAreas: [],

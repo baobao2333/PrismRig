@@ -397,6 +397,31 @@ function splitBackHairCrownEars(
   // Seed right ear from far-right pixels (x > cx + 0.85*rx, y < crownTopY) so it doesn't grab the central halo first
   runFlood((x, y) => x > cx + 0.85 * rx && y < crownTopY, 2, 1);
   // Also allow right ear pixels inside [0.30*rx, 0.85*rx] if below halo or connected to right ear
+  // Absorb 2px anti-aliased outer rim + any disconnected non-pink outer ear outline slivers into earL/earR
+  const labelExpanded = new Uint8Array(label);
+  for (let pass = 0; pass < 3; pass++) {
+    const prev = pass === 0 ? label : new Uint8Array(labelExpanded);
+    for (let y = 1; y < Math.min(height - 1, earFloorY + 4); y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const p = y * width + x;
+        if (labelExpanded[p] !== 0) continue;
+        const idx = p * 4;
+        if (src[idx + 3] === 0) continue;
+        const absU = Math.abs(x - cx) / rx;
+        const r = src[idx], g = src[idx + 1], b = src[idx + 2];
+        const isPinkHair = (r - g > 14 && r > 170) || isHairDomeColor(r, g, b);
+        if (isPinkHair && y > cy - 1.55 * ry && absU < 1.35) continue;
+        const m = prev[p - 1] || prev[p + 1] || prev[p - width] || prev[p + width];
+        if (m) {
+          labelExpanded[p] = m;
+        } else if (pass === 0 && !isPinkHair && y < cy - 0.25 * ry && absU > 1.22) {
+          // Catch thin disconnected dark/grey outer ear-edge slivers left outside the hair silhouette
+          labelExpanded[p] = x < cx ? 1 : 2;
+        }
+      }
+    }
+  }
+
   // Any remaining pixels strictly above crownTopY between [-0.25*rx, +0.90*rx] are the duplicate halo ghost
   const earL = createBlank(width, height);
   const earR = createBlank(width, height);
@@ -406,11 +431,11 @@ function splitBackHairCrownEars(
     for (let x = 0; x < width; x++) {
       const p = y * width + x;
       const idx = p * 4;
-      if (src[idx + 3] <= 10) continue;
-      if (label[p] === 1) {
+      if (src[idx + 3] <= 0) continue;
+      if (labelExpanded[p] === 1) {
         copyPixel(earL, src, idx, 1);
         dome[idx + 3] = 0;
-      } else if (label[p] === 2) {
+      } else if (labelExpanded[p] === 2) {
         copyPixel(earR, src, idx, 1);
         dome[idx + 3] = 0;
       } else if (hasFrontHalo && y < cy - 1.62 * ry && x > cx - 0.35 * rx && x < cx + 1.05 * rx) {
@@ -672,8 +697,11 @@ function splitFrontHairCommercial(
   sideL?: CubismPartSource;
   sideR?: CubismPartSource;
   bangs: CubismPartSource;
+  headpieceShadow?: CubismPartSource;
   headpiece?: CubismPartSource;
+  hairpinLShadow?: CubismPartSource;
   hairpinL?: CubismPartSource;
+  hairpinRShadow?: CubismPartSource;
   hairpinR?: CubismPartSource;
 } {
   const cx = lm.headCenter.x * width;
@@ -811,7 +839,8 @@ function splitFrontHairCommercial(
       const r = src[i], g = src[i + 1], b = src[i + 2];
       const sat = Math.max(r, g, b) - Math.min(r, g, b);
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (sat < 26 || lum < 185) ornMask[p] = 1;
+      // Only absorb genuinely achromatic lace/outline pixels into accessory mask (never pink-tinted hair bleed!)
+      if (sat < Math.min(22, domSat * 0.55) && Math.abs(r - g) < 14 && lum < 225) ornMask[p] = 1;
     }
   }
 
@@ -852,7 +881,8 @@ function splitFrontHairCommercial(
       const ch = maxY - minY + 1;
       const uMid = ((minX + maxX) * 0.5 - cx) / rx;
       const vMid = ((minY + maxY) * 0.5 - cy) / ry;
-      if (qt < 180) continue;
+      const minPinArea = Math.max(120, Math.round(rx * ry * 0.022));
+      if (qt < minPinArea) continue;
       // Reject tall narrow vertical hair-shine streaks inside center bangs
       if (ch > cw * 2.0 && Math.abs(uMid) < 0.5 && vMid > -1.05) continue;
 
@@ -860,54 +890,112 @@ function splitFrontHairCommercial(
         for (let k = 0; k < qt; k++) bowMask[q[k]] = 1;
         if (bowTopY < 0 || minY < bowTopY) bowTopY = minY;
         if (maxY > bowBotY) bowBotY = maxY;
-      } else if (Math.abs(uMid) > 0.48 && cw < 0.72 * rx && ch < 0.6 * ry) {
+      } else if (Math.abs(uMid) > 0.52 && cw >= 0.14 * rx && ch >= 0.1 * ry && cw < 0.72 * rx && ch < 0.6 * ry) {
         const targetPin = uMid < 0 ? pinLMask : pinRMask;
         for (let k = 0; k < qt; k++) targetPin[q[k]] = 1;
       }
     }
   }
 
-  // Build discrete accessory RGBA layers
+  // Build discrete accessory RGBA layers with clean anti-aliased & chroma-decontaminated outer rims
   const bowRgba = createBlank(width, height);
   const pinLRgba = createBlank(width, height);
   const pinRRgba = createBlank(width, height);
   const toInpaint = new Uint8Array(width * height);
-  for (let p = 0; p < width * height; p++) {
-    const i = p * 4;
-    if (bowMask[p]) {
-      copyPixel(bowRgba, src, i, 1);
-      toInpaint[p] = 1;
-    } else if (pinLMask[p]) {
-      copyPixel(pinLRgba, src, i, 1);
-      toInpaint[p] = 1;
-    } else if (pinRMask[p]) {
-      copyPixel(pinRRgba, src, i, 1);
-      toInpaint[p] = 1;
-    }
-  }
-
-  // 3. Reconstruct continuous hair-only buffer behind lifted accessories via hair-color-guided directional inpainting!
-  const hairOnly = new Uint8ClampedArray(src);
-  const inpaintDilated = new Uint8Array(toInpaint);
-  for (let y = Math.max(3, topY); y <= yMaxRoi - 3; y++) {
-    for (let x = Math.max(3, xMinRoi); x <= xMaxRoi - 3; x++) {
-      const p = y * width + x;
-      if (toInpaint[p] || src[p * 4 + 3] < 40) continue;
-      let near = 0;
-      for (let dy = -3; dy <= 3 && !near; dy++) {
-        for (let dx = -3; dx <= 3; dx++) {
-          if (toInpaint[(y + dy) * width + (x + dx)]) {
-            near = 1;
-            break;
-          }
+  const copyCleanAccessory = (dst: Uint8ClampedArray, mask: Uint8Array) => {
+    for (let y = Math.max(1, topY); y < Math.min(height - 1, yMaxRoi + 1); y++) {
+      for (let x = Math.max(1, xMinRoi); x < Math.min(width - 1, xMaxRoi + 1); x++) {
+        const p = y * width + x;
+        if (!mask[p]) continue;
+        toInpaint[p] = 1;
+        const i = p * 4;
+        // Count 8-neighbors inside mask to feather & decontaminate outer 1px rim cleanly
+        const n8 =
+          mask[p - 1] + mask[p + 1] + mask[p - width] + mask[p + width] +
+          mask[p - width - 1] + mask[p - width + 1] + mask[p + width - 1] + mask[p + width + 1];
+        if (n8 < 8) {
+          const r = src[i], g = src[i + 1], b = src[i + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          // Drop stray hair-colored fringe pixels on the outer rim; neutralize subtle pink bleed on lace outline
+          const pinkBleed = r - g;
+          if (pinkBleed > 18 && lum < 225) continue;
+          const neutralMix = pinkBleed > 8 ? 0.72 : 0;
+          dst[i] = Math.round(r * (1 - neutralMix) + lum * neutralMix);
+          dst[i + 1] = Math.round(g * (1 - neutralMix) + lum * neutralMix);
+          dst[i + 2] = Math.round(b * (1 - neutralMix) + lum * neutralMix);
+          const edgeAlpha = n8 <= 3 ? 0.55 : n8 <= 5 ? 0.78 : 0.92;
+          dst[i + 3] = Math.round(src[i + 3] * edgeAlpha);
+        } else {
+          copyPixel(dst, src, i, 1);
         }
       }
-      if (near) {
-        const i = p * 4;
-        const sat = Math.max(src[i], src[i + 1], src[i + 2]) - Math.min(src[i], src[i + 1], src[i + 2]);
-        const lum = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
-        // Also overwrite grey/outline fringe immediately touching lifted white accessories
-        if (sat < domSat * 0.65 || lum < 175) inpaintDilated[p] = 1;
+    }
+  };
+  copyCleanAccessory(bowRgba, bowMask);
+  copyCleanAccessory(pinLRgba, pinLMask);
+  copyCleanAccessory(pinRRgba, pinRMask);
+
+  // 3. Reconstruct 100% clean, artifact-free hair-only buffer behind lifted accessories!
+  // Exact separable dilation (no stride skipping!) -> unconditional 4px core pad + selective outer fringe pad + closing!
+  const hairOnly = new Uint8ClampedArray(src);
+  const dilateExact = (mask: Uint8Array, radius: number): Uint8Array => {
+    const tmp = new Uint8Array(width * height);
+    const out = new Uint8Array(width * height);
+    for (let y = topY; y <= yMaxRoi; y++) {
+      let rem = 0;
+      const row = y * width;
+      for (let x = xMinRoi; x <= xMaxRoi; x++) {
+        if (mask[row + x]) rem = radius + 1;
+        if (rem > 0) { tmp[row + x] = 1; rem--; }
+      }
+      rem = 0;
+      for (let x = xMaxRoi; x >= xMinRoi; x--) {
+        if (mask[row + x]) rem = radius + 1;
+        if (rem > 0) { tmp[row + x] = 1; rem--; }
+      }
+    }
+    for (let x = xMinRoi; x <= xMaxRoi; x++) {
+      let rem = 0;
+      for (let y = topY; y <= yMaxRoi; y++) {
+        if (tmp[y * width + x]) rem = radius + 1;
+        if (rem > 0) { out[y * width + x] = 1; rem--; }
+      }
+      rem = 0;
+      for (let y = yMaxRoi; y >= topY; y--) {
+        if (tmp[y * width + x]) rem = radius + 1;
+        if (rem > 0) { out[y * width + x] = 1; rem--; }
+      }
+    }
+    return out;
+  };
+
+  const padUncond = Math.max(3, Math.round(ry * 0.032));
+  const fringeR = Math.max(7, Math.min(16, Math.round(ry * 0.11)));
+  const corePad = dilateExact(toInpaint, padUncond);
+  const outerRing = dilateExact(toInpaint, fringeR);
+  const inpaintDilated = new Uint8Array(corePad);
+  for (let y = topY; y <= yMaxRoi; y++) {
+    for (let x = xMinRoi; x <= xMaxRoi; x++) {
+      const p = y * width + x;
+      if (inpaintDilated[p] || !outerRing[p] || src[p * 4 + 3] < 20) continue;
+      const i = p * 4;
+      const r = src[i], g = src[i + 1], b = src[i + 2];
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const dDom = Math.hypot(r - domR, g - domG, b - domB);
+      // Swallow ALL non-hair dark/blue/grey lace outlines & drop shadows near lifted accessories!
+      if (sat < domSat * 0.68 || lum < 172 || dDom > 50) inpaintDilated[p] = 1;
+    }
+  }
+  // 2-pass morphological hole closing inside inpaintDilated so zero isolated fringe islands remain!
+  for (let pass = 0; pass < 2; pass++) {
+    const snap = new Uint8Array(inpaintDilated);
+    for (let y = Math.max(1, topY); y < yMaxRoi; y++) {
+      for (let x = Math.max(1, xMinRoi); x < xMaxRoi; x++) {
+        const p = y * width + x;
+        if (snap[p]) continue;
+        const n4 = snap[p - 1] + snap[p + 1] + snap[p - width] + snap[p + width];
+        if (n4 >= 3) inpaintDilated[p] = 1;
       }
     }
   }
@@ -930,15 +1018,15 @@ function splitFrontHairCommercial(
         const r = src[i], g = src[i + 1], b = src[i + 2];
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         const dDom = Math.hypot(r - domR, g - domG, b - domB);
-        // Seed strictly from true hair-colored pixels (never dark outlines, pale-blue bow shadows, or white speculars!)
-        if (lum > 145 && dDom < 45) known[p] = 1;
+        // Seed strictly from clean hair-colored pixels (never dark outlines or pale-blue bow shadows!)
+        if (lum > 142 && dDom < 56) known[p] = 1;
       }
     }
   }
 
   if (hasAnyInpaint) {
-    // Multi-pass directional onion-peel inpaint favoring vertical hair-strand continuity (2.4x vertical weight)
-    for (let pass = 0; pass < 50; pass++) {
+    // Multi-pass directional onion-peel inpaint favoring vertical hair-strand continuity (2.6x vertical weight)
+    for (let pass = 0; pass < 110; pass++) {
       const newlyKnown: number[] = [];
       for (let y = topY; y <= yMaxRoi; y++) {
         for (let x = xMinRoi; x <= xMaxRoi; x++) {
@@ -946,8 +1034,8 @@ function splitFrontHairCommercial(
           if (!inpaintDilated[p] || known[p]) continue;
           let sr = 0, sg = 0, sb = 0, sw = 0;
           const nbs: Array<[number, number]> = [
-            [p - width, 2.4],
-            [p + width, 2.4],
+            [p - width, 2.6],
+            [p + width, 2.6],
             [p - 1, 1.0],
             [p + 1, 1.0],
           ];
@@ -970,8 +1058,20 @@ function splitFrontHairCommercial(
       for (const p of newlyKnown) known[p] = 1;
       if (newlyKnown.length === 0) break;
     }
-    // 4-pass silky smoothing inside inpainted zone
-    for (let s = 0; s < 4; s++) {
+    // Fill any unreached interior with dominant hair color before smoothing so no stale src pixels survive!
+    for (let y = topY; y <= yMaxRoi; y++) {
+      for (let x = xMinRoi; x <= xMaxRoi; x++) {
+        const p = y * width + x;
+        if (inpaintDilated[p] && !known[p]) {
+          rF[p] = domR;
+          gF[p] = domG;
+          bF[p] = domB;
+          known[p] = 1;
+        }
+      }
+    }
+    // 6-pass silky smoothing inside inpainted zone
+    for (let s = 0; s < 6; s++) {
       for (let y = Math.max(1, topY); y < yMaxRoi; y++) {
         for (let x = Math.max(1, xMinRoi); x < xMaxRoi; x++) {
           const p = y * width + x;
@@ -982,23 +1082,25 @@ function splitFrontHairCommercial(
         }
       }
     }
+    const maxScan = Math.max(48, Math.round(rx * 1.45));
     for (let y = topY; y <= yMaxRoi; y++) {
       for (let x = xMinRoi; x <= xMaxRoi; x++) {
         const p = y * width + x;
         if (!inpaintDilated[p]) continue;
-        // Fill only where hair actually existed underneath (keep transparent where a side hairpin protruded past hair!)
+        // Fill wherever hair actually existed underneath (scan wide enough to cross full forehead headband!)
         let hasL = false, hasR = false, hasU = false, hasD = false;
-        for (let d = 1; d <= 36; d++) {
+        for (let d = 1; d <= maxScan; d++) {
           if (!hasL && x - d >= 0 && !inpaintDilated[p - d] && src[(p - d) * 4 + 3] > 120) hasL = true;
           if (!hasR && x + d < width && !inpaintDilated[p + d] && src[(p + d) * 4 + 3] > 120) hasR = true;
           if (!hasU && y - d >= 0 && !inpaintDilated[p - d * width] && src[(p - d * width) * 4 + 3] > 120) hasU = true;
           if (!hasD && y + d < height && !inpaintDilated[p + d * width] && src[(p + d * width) * 4 + 3] > 120) hasD = true;
+          if ((hasL && hasR) || (hasU && hasD)) break;
         }
         const i = p * 4;
         if ((hasL && hasR) || (hasU && hasD)) {
-          hairOnly[i] = Math.round(known[p] ? rF[p] : domR);
-          hairOnly[i + 1] = Math.round(known[p] ? gF[p] : domG);
-          hairOnly[i + 2] = Math.round(known[p] ? bF[p] : domB);
+          hairOnly[i] = Math.round(rF[p]);
+          hairOnly[i + 1] = Math.round(gF[p]);
+          hairOnly[i + 2] = Math.round(bF[p]);
           hairOnly[i + 3] = 255;
         } else {
           hairOnly[i + 3] = 0;
@@ -1098,15 +1200,15 @@ function splitFrontHairCommercial(
 
   // 5. Build seamless crown arch & 4 watertight hair layers (`hair_crown`, `side_hair_l`, `side_hair_r`, `bangs_center`)
   const crownCenterY =
-    bowTopY > topY + 6
-      ? Math.max(topY + 8, bowTopY + Math.round(0.06 * ry))
-      : Math.round(topY + 0.24 * (browY - topY));
+    bowTopY > topY + 10
+      ? Math.max(topY + 8, bowTopY - Math.round(0.14 * ry))
+      : Math.round(topY + 0.18 * (browY - topY));
   const crownArchY = (x: number) => {
     const u = (x - cx) / rx;
     return crownCenterY + 0.14 * ry * Math.min(1.6, u * u);
   };
 
-  // Smooth per-column crown color profile (from clean hairOnly above crownArchY) for seamless under-fill behind bangs
+  // Smooth per-column crown color profile (strictly pure hair pixels near domR/G/B, excluding outlines & white/gray headband!)
   const colR = new Float32Array(width).fill(domR);
   const colG = new Float32Array(width).fill(domG);
   const colB = new Float32Array(width).fill(domB);
@@ -1114,12 +1216,13 @@ function splitFrontHairCommercial(
   for (let x = minXAll; x <= maxXAll; x++) {
     const archY = Math.round(crownArchY(x));
     let sr = 0, sg = 0, sb = 0, sn = 0;
-    for (let y = topY; y < Math.min(height, archY); y++) {
+    for (let y = topY + 3; y < Math.min(height, archY); y++) {
       const idx = (y * width + x) * 4;
-      if (hairOnly[idx + 3] < 200) continue;
+      if (hairOnly[idx + 3] < 220) continue;
       const r = hairOnly[idx], g = hairOnly[idx + 1], b = hairOnly[idx + 2];
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (lum > 135) {
+      const dist = Math.hypot(r - domR, g - domG, b - domB);
+      if (lum > 140 && dist < 72) {
         sr += r; sg += g; sb += b; sn++;
       }
     }
@@ -1150,9 +1253,9 @@ function splitFrontHairCommercial(
   const sideRRgba = createBlank(width, height);
   const bangsRgba = createBlank(width, height);
 
-  const crownFeather = Math.max(5, Math.round(ry * 0.055));
-  const crownUnderFadeStart = browY - 0.3 * ry;
-  const crownUnderFadeEnd = browY + 0.16 * ry;
+  const crownFeather = Math.max(14, Math.round(ry * 0.22));
+  const crownUnderFadeStart = browY - 0.22 * ry;
+  const crownUnderFadeEnd = browY + 0.22 * ry;
   const bangsBottomCutY = archScanY + Math.round(0.1 * ry);
   const bangsBottomFeather = Math.max(6, Math.round(ry * 0.08));
   const seamFeatherPx = Math.max(3, Math.round(rx * 0.035));
@@ -1181,16 +1284,19 @@ function splitFrontHairCommercial(
         const underDepthT = smoothstep(archY, crownUnderFadeEnd, y);
         const horizInset = Math.round(rx * 0.12 * underDepthT);
         const insideSpan = x >= rMin + 2 + horizInset && x <= rMax - 2 - horizInset;
-        if (y <= archY) {
+        if (y <= archY + Math.round(crownFeather * 0.5)) {
           if (a > 10) copyPixel(crownRgba, hairOnly, idx, 1);
         } else if (insideSpan) {
           const underFade = 1 - smoothstep(crownUnderFadeStart, crownUnderFadeEnd, y);
-          const synthBlend = smoothstep(archY, archY + crownFeather * 2.2, y);
-          const depthShade = 1 - 0.05 * underDepthT;
+          const synthBlend = smoothstep(archY + crownFeather * 0.35, archY + crownFeather * 1.45, y);
+          const depthShade = 1 - 0.04 * underDepthT;
           const sr = smoothR[x] * depthShade;
           const sg = smoothG[x] * depthShade;
           const sb = smoothB[x] * depthShade;
-          const origUse = a > 30 ? 1 - synthBlend : 0;
+          const lumH = 0.299 * hairOnly[idx] + 0.587 * hairOnly[idx + 1] + 0.114 * hairOnly[idx + 2];
+          const dDomH = Math.hypot(hairOnly[idx] - domR, hairOnly[idx + 1] - domG, hairOnly[idx + 2] - domB);
+          // Suppress dark bangs lineart inside the smooth crown dome backing under bangs
+          const origUse = a > 30 && lumH > 158 && dDomH < 52 ? 1 - synthBlend : 0;
           const baseAlpha = a > 10 ? a : 255;
           const edgeTaper = Math.min(1, Math.min(x - (rMin + horizInset), rMax - horizInset - x) / Math.max(4, rx * 0.06));
           const outA = Math.round(baseAlpha * underFade * edgeTaper);
@@ -1205,7 +1311,7 @@ function splitFrontHairCommercial(
 
       if (a <= 10) continue;
 
-      const belowCrown = smoothstep(archY - crownFeather * 0.5, archY + crownFeather, y);
+      const belowCrown = smoothstep(archY - crownFeather * 0.35, archY + crownFeather * 0.85, y);
       if (belowCrown <= 0.005) continue;
 
       // B. bangs_center (前中发): bounded cleanly by the drawn lineart seams [leftSeam[y] .. rightSeam[y]]!
@@ -1278,12 +1384,106 @@ function splitFrontHairCommercial(
         view: 'front',
       }
     : undefined;
+  const buildContactShadow = (
+    accRgba: Uint8ClampedArray,
+    id: string,
+    name: string,
+    zIndex: number,
+    maxAlpha = 0.34
+  ): CubismPartSource => {
+    const outRgba = createBlank(width, height);
+    const shiftY = Math.max(2, Math.round(ry * 0.032));
+    const blurR = Math.max(3, Math.min(8, Math.round(ry * 0.036)));
+    const aBuf = new Float32Array(width * height);
+    const tmp = new Float32Array(width * height);
+    const blurred = new Float32Array(width * height);
+    let minX = width, maxX = -1, minY = height, maxY = -1;
+    for (let y = topY; y <= yMaxRoi; y++) {
+      for (let x = xMinRoi; x <= xMaxRoi; x++) {
+        const a = accRgba[(y * width + x) * 4 + 3] / 255;
+        if (a <= 0.04) continue;
+        const dy = Math.min(height - 1, y + shiftY);
+        aBuf[dy * width + x] = Math.max(aBuf[dy * width + x], a);
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (dy < minY) minY = dy;
+        if (dy > maxY) maxY = dy;
+      }
+    }
+    if (maxX >= minX) {
+      const bx0 = Math.max(0, minX - blurR - 2);
+      const bx1 = Math.min(width - 1, maxX + blurR + 2);
+      const by0 = Math.max(0, minY - blurR - 2);
+      const by1 = Math.min(height - 1, maxY + blurR + 2);
+      // 2-pass separable box blur for soft organic contact shadow
+      for (let pass = 0; pass < 2; pass++) {
+        const srcA = pass === 0 ? aBuf : blurred;
+        for (let y = by0; y <= by1; y++) {
+          const row = y * width;
+          let sum = 0;
+          let cnt = 0;
+          for (let x = bx0; x <= Math.min(bx1, bx0 + blurR); x++) { sum += srcA[row + x]; cnt++; }
+          for (let x = bx0; x <= bx1; x++) {
+            tmp[row + x] = cnt > 0 ? sum / cnt : 0;
+            const addX = x + blurR + 1;
+            const remX = x - blurR;
+            if (addX <= bx1) { sum += srcA[row + addX]; cnt++; }
+            if (remX >= bx0) { sum -= srcA[row + remX]; cnt--; }
+          }
+        }
+        for (let x = bx0; x <= bx1; x++) {
+          let sum = 0;
+          let cnt = 0;
+          for (let y = by0; y <= Math.min(by1, by0 + blurR); y++) { sum += tmp[y * width + x]; cnt++; }
+          for (let y = by0; y <= by1; y++) {
+            blurred[y * width + x] = cnt > 0 ? sum / cnt : 0;
+            const addY = y + blurR + 1;
+            const remY = y - blurR;
+            if (addY <= by1) { sum += tmp[addY * width + x]; cnt++; }
+            if (remY >= by0) { sum -= tmp[remY * width + x]; cnt--; }
+          }
+        }
+      }
+      // Cool rose-plum multiply tint derived from dominant hair color, clipped strictly inside hairOnly silhouette!
+      const sR = Math.round(Math.max(90, domR * 0.64));
+      const sG = Math.round(Math.max(70, domG * 0.52));
+      const sB = Math.round(Math.max(105, domB * 0.72));
+      for (let y = by0; y <= by1; y++) {
+        for (let x = bx0; x <= bx1; x++) {
+          const p = y * width + x;
+          const hairAlpha = hairOnly[p * 4 + 3] / 255;
+          if (hairAlpha < 0.25) continue;
+          const sa = blurred[p] * hairAlpha * maxAlpha;
+          if (sa < 0.015) continue;
+          const i = p * 4;
+          outRgba[i] = sR;
+          outRgba[i + 1] = sG;
+          outRgba[i + 2] = sB;
+          outRgba[i + 3] = Math.round(Math.min(1, sa) * 255);
+        }
+      }
+    }
+    return {
+      id,
+      name,
+      role: 'custom',
+      zIndex,
+      rgba: outRgba,
+      opacity: 1,
+      visible: true,
+      followHead: 1,
+      physicsWeight: 0,
+      blendMode: 'multiply',
+      view: 'front',
+    };
+  };
+
   const outHeadpiece: CubismPartSource | undefined = hasVisiblePixels(bowRgba, 120)
     ? {
         id: `${bangsInput.id}_headpiece`,
         name: `${bangsInput.name}_刘海额饰`,
         role: 'headpiece',
-        zIndex: bangsInput.zIndex + 1,
+        zIndex: bangsInput.zIndex + 2,
         rgba: bowRgba,
         opacity: bangsInput.opacity ?? 1,
         visible: true,
@@ -1292,12 +1492,15 @@ function splitFrontHairCommercial(
         view: 'front',
       }
     : undefined;
+  const outHeadpieceShadow: CubismPartSource | undefined = outHeadpiece
+    ? buildContactShadow(bowRgba, `${bangsInput.id}_headpiece_shadow`, `${bangsInput.name}_额饰接触影`, bangsInput.zIndex + 1, 0.25)
+    : undefined;
   const outPinL: CubismPartSource | undefined = hasVisiblePixels(pinLRgba, 60)
     ? {
         id: `${bangsInput.id}_hairpin_l`,
         name: `${bangsInput.name}_左发夹`,
         role: 'hairpin',
-        zIndex: bangsInput.zIndex + 1,
+        zIndex: bangsInput.zIndex + 2,
         rgba: pinLRgba,
         opacity: bangsInput.opacity ?? 1,
         visible: true,
@@ -1306,12 +1509,15 @@ function splitFrontHairCommercial(
         view: 'front',
       }
     : undefined;
+  const outPinLShadow: CubismPartSource | undefined = outPinL
+    ? buildContactShadow(pinLRgba, `${bangsInput.id}_hairpin_l_shadow`, `${bangsInput.name}_左发夹接触影`, bangsInput.zIndex + 1, 0.22)
+    : undefined;
   const outPinR: CubismPartSource | undefined = hasVisiblePixels(pinRRgba, 60)
     ? {
         id: `${bangsInput.id}_hairpin_r`,
         name: `${bangsInput.name}_右发夹`,
         role: 'hairpin',
-        zIndex: bangsInput.zIndex + 1,
+        zIndex: bangsInput.zIndex + 2,
         rgba: pinRRgba,
         opacity: bangsInput.opacity ?? 1,
         visible: true,
@@ -1320,14 +1526,20 @@ function splitFrontHairCommercial(
         view: 'front',
       }
     : undefined;
+  const outPinRShadow: CubismPartSource | undefined = outPinR
+    ? buildContactShadow(pinRRgba, `${bangsInput.id}_hairpin_r_shadow`, `${bangsInput.name}_右发夹接触影`, bangsInput.zIndex + 1, 0.22)
+    : undefined;
 
   return {
     crown: outCrown,
     sideL: outSideL,
     sideR: outSideR,
     bangs: { ...bangsInput, rgba: bangsRgba },
+    headpieceShadow: outHeadpieceShadow,
     headpiece: outHeadpiece,
+    hairpinLShadow: outPinLShadow,
     hairpinL: outPinL,
+    hairpinRShadow: outPinRShadow,
     hairpinR: outPinR,
   };
 }
@@ -1547,6 +1759,10 @@ export function expandVolumetricSubparts(
   const hasExplicitEyeHL = parts.some(
     (p) => p.visible !== false && (p.role === 'eye_highlight_outer_l' || p.role === 'eye_highlight_outer_r')
   );
+  const hasExplicitCastShadow = parts.some(
+    (p) => p.visible !== false && p.id === 'part_front_hair_cast_shadow'
+  );
+  const hasExplicitNose = parts.some((p) => p.visible !== false && p.role === 'nose');
 
   let hasFrontHalo = hasExplicitAhoge;
   const headPartRef = parts.find((p) => p.visible !== false && p.role === 'head_base');
@@ -1579,22 +1795,29 @@ export function expandVolumetricSubparts(
         physicsWeight: part.physicsWeight ?? 0.45,
         view: 'front',
       };
-      const castShadow = synthesizeHairCastShadow(
-        bangsNoHalo.rgba,
-        headPartRef,
-        width,
-        height,
-        lm,
-        (headPartRef?.zIndex ?? 40) + 2
-      );
-      const assembled: CubismPartSource[] = [castShadow];
+      const assembled: CubismPartSource[] = [];
+      if (!hasExplicitCastShadow) {
+        assembled.push(
+          synthesizeHairCastShadow(
+            bangsNoHalo.rgba,
+            headPartRef,
+            width,
+            height,
+            lm,
+            (headPartRef?.zIndex ?? 40) + 2
+          )
+        );
+      }
       if (hairPieces.crown) assembled.push(hairPieces.crown);
       assembled.push(thicknessPart);
       if (hairPieces.sideL) assembled.push(hairPieces.sideL);
       if (hairPieces.sideR) assembled.push(hairPieces.sideR);
       assembled.push(hairPieces.bangs);
+      if (hairPieces.headpieceShadow) assembled.push(hairPieces.headpieceShadow);
       if (hairPieces.headpiece) assembled.push(hairPieces.headpiece);
+      if (hairPieces.hairpinLShadow) assembled.push(hairPieces.hairpinLShadow);
       if (hairPieces.hairpinL) assembled.push(hairPieces.hairpinL);
+      if (hairPieces.hairpinRShadow) assembled.push(hairPieces.hairpinRShadow);
       if (hairPieces.hairpinR) assembled.push(hairPieces.hairpinR);
       assembled.push(...haloParts);
       frontReplaced.set(part, assembled);
@@ -1613,7 +1836,9 @@ export function expandVolumetricSubparts(
       expanded.push(...splitBackHairCrownEars(part, width, height, lm, hasFrontHalo));
     } else if (part.role === 'head_base') {
       expanded.push(...splitHeadHumanEars(part, width, height, lm));
-      expanded.push(...synthesizeColorMatchedNoseParts(part, width, height, lm));
+      if (!hasExplicitNose) {
+        expanded.push(...synthesizeColorMatchedNoseParts(part, width, height, lm));
+      }
     } else if (!hasExplicitEyeHL && (part.role === 'eye_l' || part.role === 'eye_r')) {
       expanded.push(...splitEyeOuterHighlight(part, width, height, part.role === 'eye_l'));
     } else {

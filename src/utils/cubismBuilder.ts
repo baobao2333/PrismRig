@@ -15,6 +15,16 @@ export interface CubismPartSource {
   pivot?: { x: number; y: number };
   /** Optional multi-angle head-turn view (`front` = 0°, `left` = -60° viewer-left, `right` = +60° viewer-right). */
   view?: 'front' | 'left' | 'right';
+  /** Optional Cubism blend mode (`normal`, `additive` / 加算, `multiply` / 乘算正片叠底). */
+  blendMode?: 'normal' | 'additive' | 'multiply';
+  /** Optional Cubism expression/toggle parameter ID (0..1) that shows this part when active. */
+  toggleParam?: string;
+  /** Optional friendly display name for the toggle parameter / VTS expression. */
+  toggleLabel?: string;
+  /** Default value of toggleParam (0 = hidden by default, 1 = visible by default). */
+  toggleDefault?: number;
+  /** Optional toggle parameter IDs that fade this part out when active (e.g. normal mouth hidden by Cry/Smug). */
+  hideOnToggleParams?: string[];
 }
 
 export interface CubismPackageInput {

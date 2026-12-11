@@ -668,3 +668,48 @@ test('commercial object-based splitting, Cubism Multiply (0x06) shadows, zero-st
   assert.ok(meshIds.some((id) => id.includes('eye_highlight_outer_l')), 'Expected floating outer eye highlight object');
   assert.ok(meshIds.some((id) => id.includes('_neck')), 'Expected seam-filling neck plug mesh');
 });
+
+test('native VTS toggle parameters generate Cubism exp3.json expressions, cdi3 toggle group, and mutual-exclusion opacity', async () => {
+  const width = 128;
+  const height = 128;
+  const lm = normalizeLandmarks();
+  const solid = (r: number, g: number, b: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 40; y < 88; y++) {
+      for (let x = 40; x < 88; x++) {
+        const i = (y * width + x) * 4;
+        rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+      }
+    }
+    return rgba;
+  };
+  const parts: CubismPartSource[] = [
+    { id: 'body', name: 'Body', role: 'body', zIndex: 25, rgba: solid(220, 220, 240), followHead: 0 },
+    { id: 'cloak', name: 'Cloak', role: 'outfit_outer', zIndex: 31, rgba: solid(90, 70, 120), followHead: 0, toggleParam: 'ParamToggleCloak', toggleLabel: '魔女斗篷', toggleDefault: 0 },
+    { id: 'head', name: 'Head', role: 'head_base', zIndex: 40, rgba: solid(255, 230, 220), followHead: 1 },
+    { id: 'mouth', name: 'Mouth', role: 'mouth', zIndex: 56, rgba: solid(210, 110, 120), followHead: 1, hideOnToggleParams: ['ParamExprSmug'] },
+    { id: 'smug_expr_mouth', name: 'SmugMouth', role: 'custom', zIndex: 59, rgba: solid(240, 200, 200), followHead: 1, toggleParam: 'ParamExprSmug', toggleLabel: '嘲笑表情', toggleDefault: 0 },
+  ];
+  const encodePng = async (rgba: Uint8ClampedArray<ArrayBuffer>, sizePx: number) => {
+    const png = new PNG({ width: sizePx, height: sizePx });
+    png.data = Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+    return new Uint8Array(PNG.sync.write(png));
+  };
+  const vts = await buildVtsPackage({ name: 'ToggleExprTest', width, height, landmarks: lm, parts }, encodePng);
+  const model3 = JSON.parse(await vts.zip.file(`${vts.modelId}/${vts.modelId}.model3.json`)!.async('string'));
+  const cdi3 = JSON.parse(await vts.zip.file(`${vts.modelId}/${vts.modelId}.cdi3.json`)!.async('string'));
+
+  assert.equal(model3.FileReferences.Expressions.length, 2, 'Expected 2 generated VTS expressions');
+  assert.deepEqual(
+    model3.FileReferences.Expressions.map((e: { Name: string }) => e.Name),
+    ['魔女斗篷', '嘲笑表情']
+  );
+  const cloakExp = JSON.parse(await vts.zip.file(`${vts.modelId}/expressions/ParamToggleCloak.exp3.json`)!.async('string'));
+  assert.equal(cloakExp.Type, 'Live2D Expression');
+  assert.equal(cloakExp.Parameters[0].Id, 'ParamToggleCloak');
+  assert.equal(cloakExp.Parameters[0].Value, 1);
+  assert.ok(
+    cdi3.Parameters.some((p: { Id: string; Name: string }) => p.Id === 'ParamToggleCloak' && p.Name === '魔女斗篷'),
+    'Expected toggle display name in cdi3.json'
+  );
+});

@@ -106,15 +106,26 @@ type SubpartKind =
   | 'side_hair_l'
   | 'side_hair_r'
   | 'headpiece'
+  | 'headpiece_shadow'
   | 'hairpin_l'
+  | 'hairpin_l_shadow'
   | 'hairpin_r'
+  | 'hairpin_r_shadow'
   | 'hair_thickness'
   | 'hair_cast_shadow'
+  | 'expr_eye_l'
+  | 'expr_eye_r'
+  | 'expr_mouth'
+  | 'expr_face'
   | null;
 
 function subpartKindOf(layer: Layer): SubpartKind {
   const id = layer.part.id;
   const role = layer.part.role;
+  if (id.endsWith('_expr_eye_l')) return 'expr_eye_l';
+  if (id.endsWith('_expr_eye_r')) return 'expr_eye_r';
+  if (id.endsWith('_expr_mouth')) return 'expr_mouth';
+  if (id.endsWith('_expr_face')) return 'expr_face';
   if (id.endsWith('_ear_human_l')) return 'human_ear_l';
   if (id.endsWith('_ear_human_r')) return 'human_ear_r';
   if (id.endsWith('_ear_l_depth')) return 'bunny_ear_l_depth';
@@ -127,7 +138,10 @@ function subpartKindOf(layer: Layer): SubpartKind {
   if (role === 'hair_crown' || id.endsWith('_crown')) return 'hair_crown';
   if (role === 'side_hair_l' || id.endsWith('_side_l')) return 'side_hair_l';
   if (role === 'side_hair_r' || id.endsWith('_side_r')) return 'side_hair_r';
+  if (id.endsWith('_headpiece_shadow')) return 'headpiece_shadow';
   if (role === 'headpiece' || id.endsWith('_headpiece')) return 'headpiece';
+  if (id.endsWith('_hairpin_l_shadow')) return 'hairpin_l_shadow';
+  if (id.endsWith('_hairpin_r_shadow')) return 'hairpin_r_shadow';
   if (id.endsWith('_hairpin_l')) return 'hairpin_l';
   if (role === 'hairpin' || id.endsWith('_hairpin_r')) return 'hairpin_r';
   if (id.endsWith('_thickness')) return 'hair_thickness';
@@ -174,11 +188,14 @@ interface WarpIndices {
   mouth: number;
   nose3d: number;
   hairCrown: number;
+  frontHairMaster: number;
   sideHairL: number;
   sideHairR: number;
   frontThickness: number;
   depthFront: number;
   headpiece: number;
+  hairpinL: number;
+  hairpinR: number;
   halo: number;
   sideLeftBack: number;
   sideLeftFace: number;
@@ -217,7 +234,7 @@ function buildWarps(
     const dx = x - headPivot.x;
     const lean = Math.max(0, Math.max(0.6, bustCenter.y + 0.1) - y) * 0.0043 * az / aspect;
     x += upper * (lean + ax * 0.0013 - Math.abs(ax) * dx * 0.0025) + dx * chest * 0.013 * inhale;
-    y += upper * (dx * aspect * 0.0042 * az - 0.0004 * ay) - (0.0016 * upper + 0.0021 * chest) * inhale;
+    y += upper * (dx * aspect * 0.0042 * az - 0.0046 * ay) - (0.0016 * upper + 0.0021 * chest) * inhale;
     // With canvas flags zero, Core converts the file's downward Y to render-space upward Y.
     return [(x - 0.5) * width * scale, (y - 0.5) * height * scale];
   });
@@ -242,11 +259,14 @@ function buildWarps(
     mouth: -1,
     nose3d: -1,
     hairCrown: -1,
+    frontHairMaster: -1,
     sideHairL: -1,
     sideHairR: -1,
     frontThickness: -1,
     depthFront: -1,
     headpiece: -1,
+    hairpinL: -1,
+    hairpinR: -1,
     halo: -1,
     sideLeftBack: -1,
     sideLeftFace: -1,
@@ -334,57 +354,88 @@ function buildWarps(
   const faceW = Math.max(rx * 1.1, Math.min(rx * 2.9, rawContourW));
   const faceWY = faceW * aspect;
 
-  // Commercial asymmetric pitch helper (measured in world-space composed MOC3 of Aiduo 3.0):
+  // Commercial asymmetric pitch helper:
   // tY > 0 (look UP) shifts features up (-dy); tY < 0 (look DOWN) shifts features down (+dy).
   const asymPitchDy = (tY: number, upFrac: number, downFrac: number) =>
     tY >= 0 ? -upFrac * tY * faceWY : downFrac * -tY * faceWY;
   const effPitchRad = (ay: number) => (ay * Math.PI) / 180 * 0.55;
 
-  // 1. Back Hair Dome: World-space Aiduo 3.0 counter-parallax!
-  // Crown top shifts -9.5% faceW, lower back hair shifts -18.5% faceW, sX ≈ 0.96, sY = 1.000;
-  // Pitch counter-parallax: look-up shifts back hair DOWN (+8.5%), look-down lifts back hair UP (-7.0%)!
+  // Universal First-Principles 3D Head-Ellipsoid Projection around the Cervical Spine Axis (z_pivot = 0):
+  //   x'(dx) = dx * cos(yaw) + z(dx) * sin(yaw),  where z(dx) = zBase + zRadius * sqrt(1 - k * u^2)
+  // Smoothly extends outside |u| > 0.92 with strictly positive C1 slope (>= 0.30) so wide locks never fold!
+  const projectEllipsoidX = (
+    dx: number,
+    rX: number,
+    zBase: number,
+    zRadius: number,
+    kEllip: number,
+    yawRad: number
+  ): number => {
+    const cosY = Math.cos(yawRad);
+    const sinY = Math.sin(yawRad);
+    const uRaw = dx / Math.max(1e-5, rX);
+    const uMax = 0.92;
+    const u = Math.max(-uMax, Math.min(uMax, uRaw));
+    const excess = uRaw - u;
+    const radTerm = Math.sqrt(Math.max(0.08, 1 - kEllip * u * u));
+    const z = zBase + zRadius * radTerm;
+    const xBase = u * rX * cosY + z * sinY;
+    if (Math.abs(excess) < 1e-6) return xBase;
+    const dzDu = (-zRadius * kEllip * u) / radTerm;
+    const slope = Math.max(0.30, Math.min(1.08, cosY + (dzDu / Math.max(1e-5, rX)) * sinY));
+    return xBase + excess * rX * slope;
+  };
+
+  // Shared crown-root pitch profile: bridges hair_crown (+4.8%) at skull apex smoothly to bangs/temples (+13.8%)
+  const crownRootPitchDy = (y: number, tY: number, upBottom = 0.044, dnBottom = 0.140) => {
+    const crownAnchor = ramp(y, headCenter.y - 1.55 * ry, headCenter.y - 0.35 * ry);
+    const dnFrac = 0.074 + (dnBottom - 0.074) * crownAnchor;
+    const upFrac = 0.016 + (upBottom - 0.016) * crownAnchor;
+    return asymPitchDy(tY, upFrac, dnFrac);
+  };
+
+  // 1. Back Hair Dome: 3D cervical-pivot rear shell (z = -0.21 * faceW -> -10.5% center, near -2% / far -18%)!
   indices.depthBack = warps.length;
   warps.push(
     makeWarp('WarpDepthBack', indices.headRoll, 22, 28, yawPitchAxes, (x, y, ax, ay) => {
       const tX = normYaw(ax);
       const tY = normPitch(ay);
-      const aX = Math.abs(tX);
+      const yawRad = tX * (Math.PI / 6);
       const top = 1 - ramp(y, neckY + 0.35 * ry, neckY + 3.4 * ry);
       const dx = x - headCenter.x;
       const dy = y - headCenter.y;
       const v = Math.max(-1.5, Math.min(1.5, (dy + 0.35 * ry) / (ry * 1.35)));
-      const crownTaper = 0.52 + 0.48 * ramp(v, -1.25, 0.15);
-      const scaleX = 1 - 0.04 * aX * top;
-      const counterShift = -0.185 * faceW * tX * crownTaper * top;
-      const pitchDy = asymPitchDy(tY, -0.085, -0.07) * top;
-      return [headCenter.x + dx * scaleX + counterShift, headCenter.y + dy + pitchDy];
+      const lowerSwing = 0.65 + 0.35 * ramp(v, -1.1, 0.3);
+      const xProj = dx * Math.cos(yawRad) - 0.21 * faceW * lowerSwing * Math.sin(yawRad);
+      const nx = headCenter.x + dx * (1 - top) + xProj * top;
+      const pitchDy = asymPitchDy(tY, -0.059, -0.051) * top;
+      return [nx, headCenter.y + dy + pitchDy];
     })
   );
 
-  // 2. Independent Commercial 3D Bunny Ears (World-space Aiduo 3.0 兔耳 law):
-  // Near ear swings forward (+24% faceW) and narrows gently (sX=0.82);
-  // Far ear holds back (-5% faceW) and narrows (sX=0.74); strict sY=1.000 on yaw!
-  // Pitch: look-up tilts back slightly (+3.8% down), look-down tilts strongly forward (+18.5% down)!
+  // 2. Independent 3D Crown Animal Ears (Universal Rigid-Body 3D Crown Orbit around cervical spine axis):
+  // Any top-of-head ear (bunny/cat/fox/horns) orbits via x' = x0*cos(yaw) + zEar*sin(yaw):
+  // Near ear naturally swings boldly forward (+30..+38%, full width); far ear cancels out & tucks behind (~0%, sX≈0.68)!
   const makeBunnyEarWarp = (id: string, sideSign: -1 | 1, zOffset = 0) =>
     makeWarp(id, indices.headRoll, 16, 22, yawPitchAxes, (x, y, ax, ay) => {
       const tX = normYaw(ax);
       const tY = normPitch(ay);
       const aX = Math.abs(tX);
-      const sockX = sideSign * 0.48 * rx;
-      const sockY = -1.36 * ry;
-      // Near ear when turning AWAY from its sideSign (e.g. left ear sideSign=-1 is near when turning right tX > 0)
-      const nearSign = -sideSign * tX; // > 0 means NEAR ear, < 0 means FAR ear
-      const shiftX =
-        nearSign >= 0
-          ? Math.sign(tX || 1) * 0.24 * faceW * aX + zOffset * tX * 0.55
-          : Math.sign(tX || 1) * -0.05 * faceW * aX + zOffset * tX * 0.55;
-      const horizScale = nearSign >= 0 ? Math.max(0.76, 1 - 0.18 * aX) : Math.max(0.68, 1 - 0.26 * aX);
-      const lx = x - (headCenter.x + sockX);
-      const ly = y - (headCenter.y + sockY);
-      // Anchor ear roots cleanly to the top skull apex (stays near crown on look-down, tilts gently back on look-up)
-      const pitchDy = asymPitchDy(tY, -0.025, 0.068);
-      const nx = headCenter.x + sockX + shiftX + lx * horizScale;
-      const ny = headCenter.y + sockY + ly + pitchDy;
+      const yawRad = tX * (Math.PI / 6);
+      const isNear = -sideSign * tX >= 0;
+      const sockX = headCenter.x + sideSign * 0.38 * faceW;
+      const sockY = headCenter.y - 1.36 * ry;
+      const dx = x - headCenter.x;
+      const lx = x - sockX;
+      // Physical 3D crown-socket depth: near ear projects forward-outward, far ear recedes behind skull!
+      const earZ = (isNear ? 0.56 : 0.14) * faceW + zOffset;
+      const sockShift = (sockX - headCenter.x) * (Math.cos(yawRad) - 1) + earZ * Math.sin(yawRad);
+      const horizScale = isNear ? Math.max(0.90, 1 - 0.06 * aX) : Math.max(0.64, 1 - 0.32 * aX);
+      const farDipY = isNear ? 0 : 0.036 * faceWY * aX;
+      const pitchDy = asymPitchDy(tY, -0.024, 0.098);
+      const nx = sockX + sockShift + lx * horizScale;
+      const ny = y + farDipY + pitchDy;
+      void dx;
       return [nx, ny];
     });
 
@@ -489,8 +540,8 @@ function buildWarps(
       const tY = normPitch(ay);
       const aX = Math.abs(tX);
       const turnDir = tX >= 0 ? 1 : -1;
-      const pitchShiftV = asymPitchDy(tY, -0.005, 0.135) / ry;
-      const pitchScaleY = tY >= 0 ? 1 - 0.075 * tY : 1 - 0.025 * -tY;
+      const pitchShiftV = asymPitchDy(tY, -0.007, 0.093) / ry;
+      const pitchScaleY = tY >= 0 ? 1 - 0.06 * tY : 1 - 0.02 * -tY;
 
       const fromPts: Point2D[] = [];
       const toPts: Point2D[] = [];
@@ -503,12 +554,13 @@ function buildWarps(
         const nearW = ramp(-side, 0.08, 0.72);
         const midW = Math.max(0, 1 - farW - nearW);
 
-        // Exact 8-band Aiduo world-space horizontal displacement (% of trueFaceW)
-        const nearFrac = 0.102 + 0.028 * hNorm + 0.065 * hNorm * hNorm;
-        const eyeSocket = Math.exp(-(((hNorm - 0.50) / 0.18) ** 2));
-        const cheekBulge = Math.exp(-(((hNorm - 0.78) / 0.15) ** 2));
-        const farFrac = 0.084 - 0.020 * eyeSocket + 0.024 * cheekBulge + 0.026 * ramp(hNorm, 0.75, 1.0);
-        const midFrac = 0.14 + 0.08 * ramp(hNorm, 0.55, 1.0);
+        // 3D anime skull 8-band horizontal displacement (% of trueFaceW):
+        // Forehead +9.6% -> orbital concavity dips to +5.8% on far side -> zygomatic cheek bulge +8.8% -> chin forward +15.5%!
+        const nearFrac = 0.100 + 0.032 * hNorm + 0.068 * hNorm * hNorm;
+        const eyeSocket = Math.exp(-(((hNorm - 0.54) / 0.17) ** 2));
+        const cheekBulge = Math.exp(-(((hNorm - 0.80) / 0.14) ** 2));
+        const farFrac = 0.088 - 0.028 * eyeSocket + 0.026 * cheekBulge + 0.024 * ramp(hNorm, 0.76, 1.0);
+        const midFrac = 0.15 + 0.09 * ramp(hNorm, 0.55, 1.0);
 
         const shiftFrac = nearW * nearFrac + farW * farFrac + midW * midFrac;
         const uTo = u + turnDir * aX * shiftFrac * fScaleU;
@@ -571,8 +623,8 @@ function buildWarps(
         const u = dx / rx;
         const interior = Math.exp(-((u / 0.85) ** 2));
         const nx = headCenter.x + dx * (1 - 0.03 * aX * top) + (0.097 + 0.11 * interior) * faceW * tX * top;
-        const pitchScaleY = tY >= 0 ? 1 - 0.075 * tY : 1 - 0.025 * -tY;
-        const ny = headCenter.y + dy * (1 - (1 - pitchScaleY) * top) + asymPitchDy(tY, -0.005, 0.135) * top;
+        const pitchScaleY = tY >= 0 ? 1 - 0.06 * tY : 1 - 0.02 * -tY;
+        const ny = headCenter.y + dy * (1 - (1 - pitchScaleY) * top) + asymPitchDy(tY, -0.007, 0.093) * top;
         return [nx, ny];
       })
     );
@@ -591,7 +643,7 @@ function buildWarps(
       const dy = y - headCenter.y;
       const scaleX = 1 - 0.14 * aX * top;
       const nx = headCenter.x + dx * scaleX + 0.19 * faceW * tX * top;
-      const ny = headCenter.y + dy + asymPitchDy(tY, 0.05, 0.19) * top;
+      const ny = headCenter.y + dy + asymPitchDy(tY, 0.042, 0.142) * top;
       return [nx, ny];
     })
   );
@@ -617,24 +669,33 @@ function buildWarps(
       const isMouth = sideSign === 0;
       const isFar = sideSign * tX > 0;
 
-      // Exact Aiduo 3.0 world-space horizontal parallax ladder (% of trueFaceW)
+      // Universal 3D front-face ellipsoid projection (adapts automatically to each character's eye spacing!):
+      // Near eye rotates straight face-on (sX = cos(theta0+yaw)/cos(theta0) ≈ 1.07, dx ≈ +29.5%);
+      // Far eye rotates toward orbital edge (sX ≈ 0.57, dx ≈ +15.8%, subtle +2.0% perspective dip);
+      // Mouth rides facial midline (+28.5%, sX ≈ 0.76). Strict sY === 1.000 on pure yaw!
+      const eyeU = Math.max(-0.75, Math.min(0.75, (anchorX - headCenter.x) / Math.max(1e-5, faceW * 0.56)));
+      const eyeTheta0 = Math.asin(eyeU);
+      const yawRad = tX * (Math.PI / 6);
+      const cosRatio = Math.cos(eyeTheta0 + yawRad) / Math.max(0.55, Math.cos(eyeTheta0));
+
       const shiftX = isMouth
-        ? 0.28 * faceW * tX
-        : (isFar ? 0.148 : 0.29) * faceW * tX;
+        ? 0.295 * faceW * tX
+        : (isFar ? 0.158 : 0.298) * faceW * tX;
       const scaleX = isMouth
-        ? Math.max(0.62, 1 - 0.30 * aX)
+        ? Math.max(0.66, 1 - 0.24 * aX)
         : isFar
-          ? Math.max(0.48, 1 - 0.42 * aX)
-          : 1.0;
+          ? Math.max(0.50, Math.min(1.0, cosRatio * 0.96))
+          : Math.min(1.08, Math.max(1.0, 1 + (cosRatio - 1) * 0.65));
 
       // Strict sY = 1.000 on pure yaw! Vertical scaling ONLY responds to pitch (AngleY)!
       const scaleY = isMouth
         ? tY >= 0 ? 1 : 1 - 0.042 * -tY
-        : tY >= 0 ? 1 + 0.06 * tY : 1 - 0.22 * -tY;
+        : tY >= 0 ? 1 + 0.055 * tY : 1 - 0.24 * -tY;
 
+      const farYawDipY = !isMouth && isFar ? 0.020 * faceWY * aX : 0;
       const pitchDy = isMouth
-        ? asymPitchDy(tY, 0.095, 0.225)
-        : asymPitchDy(tY, 0.058, 0.22);
+        ? asymPitchDy(tY, 0.066, 0.154)
+        : asymPitchDy(tY, 0.054, 0.18);
 
       // Subtle glossy eye physics jiggle (Aiduo PhysicsSetting1)
       const jiggleX = eyePhysParam ? eyeJiggle * 0.018 * faceW : 0;
@@ -644,7 +705,7 @@ function buildWarps(
       const ly = y - anchorY;
       return [
         anchorX + shiftX + jiggleX + lx * scaleX,
-        anchorY + pitchDy + jiggleY + ly * scaleY,
+        anchorY + pitchDy + farYawDipY + jiggleY + ly * scaleY,
       ];
     });
   };
@@ -656,8 +717,8 @@ function buildWarps(
   indices.mouth = warps.length;
   warps.push(makeFacialAffineWarp('WarpMouth', lm.mouth.x, lm.mouth.y, 0));
 
-  // 7. Dedicated 3D Nose Proxy: Highest commercial parallax (+33.0% faceW, strict sY=1.000, up -9.5% / down +27.5%)!
-  if (layers.some((l) => subpartKindOf(l) === 'nose_l' || subpartKindOf(l) === 'nose_r')) {
+  // 7. Dedicated 3D Nose Proxy: Highest commercial parallax (+33.0% faceW, strict sY=1.000)!
+  if (layers.some((l) => subpartKindOf(l) === 'nose_l' || subpartKindOf(l) === 'nose_r' || l.part.role === 'nose')) {
     indices.nose3d = warps.length;
     warps.push(
       makeWarp('WarpNose3D', indices.headRoll, 12, 12, yawPitchAxes, (x, y, ax, ay) => {
@@ -666,15 +727,14 @@ function buildWarps(
         const dx = x - headCenter.x;
         const dy = y - headCenter.y;
         const nx = headCenter.x + 0.33 * faceW * tX + dx;
-        const ny = headCenter.y + dy + asymPitchDy(tY, 0.095, 0.275);
+        const ny = headCenter.y + dy + asymPitchDy(tY, 0.066, 0.185);
         return [nx, ny];
       })
     );
   }
 
-  // 8. Commercial 4-Piece Front Hair System (exact Aiduo 3.0 头顶 + 左/右侧发 + 前中发/刘海):
-  // ZERO vertical stretching (sY = 1.000) on ALL pieces!
-  // 8a. Locked Hair Crown Dome (头顶发包): stays pinned at ~0% on look-down, counter-rotates -8% on yaw!
+  // 8. Commercial Unified 3D Forehead-Cylinder Hair System (Universal First-Principles Architecture!):
+  // 8a. Rear-Top Hair Crown Dome (头顶发包): sits behind cervical spine pivot (z = -0.15*faceW -> -7.5% yaw counter-parallax)!
   const hasSplitCrown = layers.some((l) => subpartKindOf(l) === 'hair_crown');
   if (hasSplitCrown) {
     indices.hairCrown = warps.length;
@@ -685,31 +745,61 @@ function buildWarps(
         const aX = Math.abs(tX);
         const dx = x - headCenter.x;
         const dy = y - headCenter.y;
-        const scaleX = 1 - 0.035 * aX;
-        const nx = headCenter.x + dx * scaleX - 0.045 * faceW * tX;
-        // Exact Aiduo [头顶]: locked (~+0.5%) on look-down, dips back (+4.0%) on look-up, ZERO stretch (sY = 1.000)!
-        const ny = headCenter.y + dy + asymPitchDy(tY, -0.04, 0.005);
+        const scaleX = 1 - 0.03 * aX;
+        const nx = headCenter.x + dx * scaleX - 0.075 * faceW * tX;
+        // Cohesive skull-dome pitch: dips +4.8% on look-down (neck-pivot forward nod) so crown stays sealed to bangs/side-hair roots!
+        const ny = headCenter.y + dy + asymPitchDy(tY, -0.022, 0.048);
         return [nx, ny];
       })
     );
   }
 
-  // 8b. Independent Left & Right Side Framing Hair Locks (左/右鬓角侧发):
-  // Near side stays full (+16.5%, sX=1.03), far side foreshortens cleanly (+7.5%, sX=0.64),
-  // rigid pitch glide (UP -5.0%, DN +14.5%) with ZERO vertical stretch (sY = 1.000)!
-  const makeSideHairWarp = (id: string, sideSign: -1 | 1) =>
-    makeWarp(id, indices.headRoll, 16, 24, yawPitchAxes, (x, y, ax, ay) => {
+  // 8b. MASTER FOREGROUND HAIR SHELL (`WarpFrontHairMaster` — mirrors commercial master front-hair container!):
+  // Places ALL foreground hair & accessories (front_hair, side_hair_l/r, headpiece, hairpins, contact shadows) on ONE
+  // continuous 3D forehead ellipsoid around the cervical spine axis (zApex = +0.62*faceW):
+  //   - Center bangs (u=0): automatically orbits +31.0% (sX ≈ 0.86) in lockstep with eyes & mouth!
+  //   - Near side hair (u=-0.6): rotates face-on -> automatically orbits +32% (sX ≈ 1.00) with ZERO tearing from bangs!
+  //   - Far side hair (u=+0.6..0.85): curves around cheek -> automatically compresses sX ≈ 0.60, orbits +15..18%!
+  //   - Crown-root pitch anchoring bridges hair_crown (+4.8%) cleanly down to bangs/temples (+14.0%)!
+  indices.frontHairMaster = warps.length;
+  warps.push(
+    makeWarp('WarpFrontHairMaster', indices.headRoll, 26, 26, yawPitchAxes, (x, y, ax, ay) => {
       const tX = normYaw(ax);
       const tY = normPitch(ay);
       const aX = Math.abs(tX);
-      const anchorX = headCenter.x + sideSign * 0.85 * (faceW * 0.5);
-      const isFar = sideSign * tX > 0;
-      const shiftX = (isFar ? 0.075 : 0.115) * faceW * tX;
-      const scaleX = isFar ? Math.max(0.56, 1 - 0.34 * aX) : 1 + 0.02 * aX;
-      const lx = x - anchorX;
-      const nx = anchorX + shiftX + lx * scaleX;
-      const ny = y + asymPitchDy(tY, 0.05, 0.145);
+      const yawRad = tX * (Math.PI / 6);
+      const top = 1 - ramp(y, neckY + 0.3 * ry, neckY + 2.6 * ry);
+      const dx = x - headCenter.x;
+      const rX = faceW * 0.68;
+      // Pure 3D forehead semi-ellipsoid: zApex = +0.62*faceW, tapering smoothly to temples at |u|=1!
+      const xEllip = projectEllipsoidX(dx, rX, 0.02 * faceW, 0.60 * faceW, 0.78, yawRad);
+      const nx = headCenter.x + dx * (1 - top) + xEllip * top;
+      // Subtle 3D perspective dip on far temple hair (+1.4% faceWY)
+      const uSigned = Math.max(-1, Math.min(1, dx / rX)) * (tX >= 0 ? 1 : -1);
+      const farDipY = 0.015 * faceWY * aX * Math.max(0, uSigned) * top;
+      const ny = y + (crownRootPitchDy(y, tY, 0.044, 0.140) + farDipY) * top;
       return [nx, ny];
+    })
+  );
+
+  // 8c. Child Side Framing Hair Locks (`WarpSideHairL/R`, nested inside `WarpFrontHairMaster`!):
+  // Inherits the continuous 3D forehead cylinder automatically; applies ONLY gentle local far-cheek wrap refinement!
+  const makeSideHairWarp = (id: string, sideSign: -1 | 1) =>
+    makeWarp(id, indices.frontHairMaster, 14, 20, yawPitchAxes, (x, y, ax) => {
+      const tX = normYaw(ax);
+      const aX = Math.abs(tX);
+      const isFar = sideSign * tX > 0;
+      if (!isFar) {
+        // Near side already sits at ~+32% with full volume from WarpFrontHairMaster; keep tight to bangs!
+        return [x + 0.012 * faceW * tX, y];
+      }
+      // Far side tucks smoothly inward around far cheek contour (matching 3/4 orbital silhouette!)
+      const anchorX = headCenter.x + sideSign * 0.44 * faceW;
+      const lx = x - anchorX;
+      const lowerMask = ramp(y, headCenter.y - 1.2 * ry, headCenter.y + 0.2 * ry);
+      const tuckX = -sideSign * (0.042 + 0.025 * lowerMask) * faceW * aX;
+      const scaleX = Math.max(0.84, 1 - 0.14 * aX);
+      return [anchorX + lx * scaleX + tuckX, y];
     });
 
   if (layers.some((l) => subpartKindOf(l) === 'side_hair_l')) {
@@ -721,68 +811,101 @@ function buildWarps(
     warps.push(makeSideHairWarp('WarpSideHairR', 1));
   }
 
-  // 8c. Center Bangs & Forehead Ornament (前中发 / 刘海 + 额饰):
-  // When split from `hair_crown`, glides RIGIDLY over the locked crown dome with STRICT sY = 1.000 (ZERO vertical stretch!)
-  // Yaw: +21.5% faceW (sX = 0.86, exact Aiduo [前中发] orbital glide between the eyes)!
-  // Pitch: UP -8.0%, DN +19.5% (slides cleanly down over `hair_crown` in sync with eyes without distorting headband/bangs!)
-  const makeFrontHairShell = (id: string, yawMult: number, tipLead: number) =>
-    makeWarp(id, indices.headRoll, 24, 26, yawPitchAxes, (x, y, ax, ay) => {
+  // 8d. Center Bangs Shell (`WarpDepthFront`, nested inside `WarpFrontHairMaster`!):
+  // Inherits unified 3D cylinder + crown-root pitch; adds subtle lock-depth tip lead (+2.5%) for layered bangs parallax!
+  const makeFrontHairShell = (id: string, depthOffset: number, tipLead: number) =>
+    makeWarp(id, indices.frontHairMaster, 20, 22, yawPitchAxes, (x, y, ax) => {
       const tX = normYaw(ax);
-      const tY = normPitch(ay);
-      const aX = Math.abs(tX);
       const top = 1 - ramp(y, neckY + 0.3 * ry, neckY + 2.3 * ry);
-      const dx = x - headCenter.x;
-      const dy = y - headCenter.y;
       const lockDepth =
         frontLockDepth && frontLockDepth.valid
           ? frontLockDepth.at(x, y)
           : ramp(y, headCenter.y - 1.3 * ry, headCenter.y + 1.05 * ry);
-
-      if (hasSplitCrown) {
-        const scaleX = Math.max(0.76, 1 - 0.14 * aX);
-        const shiftX = (0.215 * yawMult + tipLead * lockDepth) * faceW * tX;
-        const nx = headCenter.x + (dx * (1 - top) + (dx * scaleX + shiftX) * top);
-        // Rigid commercial pitch glide: ZERO vertical stretching (sY = 1.000)!
-        const ny = headCenter.y + dy + asymPitchDy(tY, 0.08, 0.195) * top;
-        return [nx, ny];
-      }
-
-      // Fallback when front_hair is unsplit (tiny test assets)
-      const turnDir = tX >= 0 ? 1 : -1;
-      const w = Math.max(-1.35, Math.min(1.35, dx / (faceW * 0.58)));
-      const sideCoord = w * turnDir;
-      const farFade = ramp(sideCoord, -0.1, 1.15);
-      const nearSide = ramp(-sideCoord, 0.1, 1.15);
-      const baseShift = (0.205 * (1 - 0.62 * farFade) - 0.045 * nearSide) * yawMult * tX * faceW;
-      const tipShift = tipLead * (1 - 0.5 * farFade) * tX * faceW * lockDepth;
-      const nx = headCenter.x + (dx * (1 - top) + (dx + baseShift + tipShift) * top);
-      const ny = headCenter.y + dy + asymPitchDy(tY, 0.055, 0.18) * top;
-      return [nx, ny];
+      const localShiftX = (depthOffset + tipLead * lockDepth) * faceW * tX * top;
+      return [x + localShiftX, y];
     });
 
   if (layers.some((l) => subpartKindOf(l) === 'hair_thickness')) {
     indices.frontThickness = warps.length;
-    warps.push(makeFrontHairShell('WarpFrontThickness', 0.84, 0.015));
+    warps.push(makeFrontHairShell('WarpFrontThickness', -0.022, 0.008));
   }
   indices.depthFront = warps.length;
-  warps.push(makeFrontHairShell('WarpDepthFront', 1.0, 0.03));
+  warps.push(makeFrontHairShell('WarpDepthFront', 0.0, 0.022));
 
-  // 8d. Discrete Forehead Headpiece / Bow (刘海蝴蝶结): exact Aiduo ArtMesh109 rigid orbital glide!
-  // Zero vertical stretch (sY = 1.000), orbits across locked hair_crown (+25% X, sX=0.86, UP -8%, DN +21%)!
+  // 8e. Parent-Nested Spherical Surface-Wrap Headpiece / Bow (刘海蝴蝶结):
+  // Nested directly inside `WarpDepthFront` (-> `WarpFrontHairMaster`) so roots NEVER skate across bangs!
+  // Adds outer-radius thickness lift (+2.6% center, 0% wrapped tips) + asymmetric far-wing dome wrap!
   if (layers.some((l) => subpartKindOf(l) === 'headpiece')) {
     indices.headpiece = warps.length;
     warps.push(
-      makeWarp('WarpHeadpiece', indices.headRoll, 12, 10, yawPitchAxes, (x, y, ax, ay) => {
+      makeWarp('WarpHeadpiece', indices.depthFront, 16, 10, yawPitchAxes, (x, y, ax, ay) => {
         const tX = normYaw(ax);
         const tY = normPitch(ay);
         const aX = Math.abs(tX);
         const dx = x - headCenter.x;
-        const scaleX = Math.max(0.76, 1 - 0.14 * aX);
-        const nx = headCenter.x + dx * scaleX + 0.25 * faceW * tX;
-        const ny = y + asymPitchDy(tY, 0.08, 0.21);
-        return [nx, ny];
+        const u = Math.max(-1.15, Math.min(1.15, dx / (faceW * 0.5)));
+        const turnDir = tX >= 0 ? 1 : -1;
+        const signedU = u * turnDir; // >0 on FAR wing, <0 on NEAR wing
+        const farWing = Math.max(0, signedU);
+        const nearWing = Math.max(0, -signedU);
+        const farTuck = -0.26 * aX * (farWing * farWing) * turnDir * (faceW * 0.5);
+        const nearFull = -0.04 * aX * (nearWing * nearWing) * turnDir * (faceW * 0.5);
+        // Outer forehead-layer thickness parallax (+2.6% at apex -> ~+34% total, tapering cleanly to 0% at wrapped tips!)
+        const domeNormal = Math.sqrt(Math.max(0.05, 1 - Math.min(0.95, u * u * 0.85)));
+        const thicknessLift = 0.026 * faceW * tX * domeNormal;
+        const domeArcY = -0.022 * faceWY * aX * (farWing * farWing);
+        const pitchLocalY = asymPitchDy(tY, 0.004, 0.008) * domeNormal;
+        return [x + farTuck + nearFull + thicknessLift, y + domeArcY + pitchLocalY];
       })
     );
+  }
+
+  // 8e. Parent-Nested Spherical Edge-Wrap Side Hairpins (左/右发夹):
+  // Nested directly inside `WarpSideHairL/R` so clips stay bolted to their side lock,
+  // compressing & tucking tightly along the temple contour on the FAR side so they never float in thin air!
+  const makeHairpinWarp = (id: string, parentIdx: number, sideSign: -1 | 1, pinLayer: Layer) => {
+    const leftNorm = pinLayer.left / width;
+    const rightNorm = pinLayer.right / width;
+    const spansBothSides = leftNorm < headCenter.x - 0.04 && rightNorm > headCenter.x + 0.04;
+    if (spansBothSides) {
+      // Merged left+right hairpin layer (e.g. Aiduo 74_hairpin): apply symmetric spherical forehead wrap inside WarpDepthFront!
+      return makeWarp(id, indices.depthFront, 14, 10, yawPitchAxes, (x, y, ax) => {
+        const tX = normYaw(ax);
+        const aX = Math.abs(tX);
+        const dx = x - headCenter.x;
+        const u = Math.max(-1.15, Math.min(1.15, dx / (faceW * 0.5)));
+        const turnDir = tX >= 0 ? 1 : -1;
+        const farWing = Math.max(0, u * turnDir);
+        const farTuck = -0.28 * aX * (farWing * farWing) * turnDir * (faceW * 0.5);
+        const domeNormal = Math.sqrt(Math.max(0.05, 1 - Math.min(0.95, u * u * 0.85)));
+        return [x + farTuck + 0.012 * faceW * tX * domeNormal, y];
+      });
+    }
+    const innerEdgeX = sideSign > 0 ? leftNorm : rightNorm;
+    return makeWarp(id, parentIdx, 10, 10, yawPitchAxes, (x, y, ax) => {
+      const tX = normYaw(ax);
+      const aX = Math.abs(tX);
+      const isFar = sideSign * tX > 0;
+      const lx = x - innerEdgeX;
+      if (isFar) {
+        const scaleX = Math.max(0.58, 1 - 0.38 * aX);
+        const tuckX = -sideSign * 0.022 * faceW * aX;
+        return [innerEdgeX + lx * scaleX + tuckX, y];
+      }
+      const scaleX = 1 + 0.04 * aX;
+      const thicknessLift = 0.014 * faceW * tX;
+      return [innerEdgeX + lx * scaleX + thicknessLift, y];
+    });
+  };
+  const pinLLayer = layers.find((l) => subpartKindOf(l) === 'hairpin_l');
+  if (pinLLayer && indices.sideHairL >= 0) {
+    indices.hairpinL = warps.length;
+    warps.push(makeHairpinWarp('WarpHairpinL', indices.sideHairL, -1, pinLLayer));
+  }
+  const pinRLayer = layers.find((l) => subpartKindOf(l) === 'hairpin_r');
+  if (pinRLayer && indices.sideHairR >= 0) {
+    indices.hairpinR = warps.length;
+    warps.push(makeHairpinWarp('WarpHairpinR', indices.sideHairR, 1, pinRLayer));
   }
 
   // 9. Floating Crown Halo / Ahoge: Anchored directly to the locked hair_crown apex (ZERO stretch!)
@@ -799,7 +922,7 @@ function buildWarps(
         const ly = y - haloY;
         const horizScale = 1 - 0.18 * aX;
         const nx = haloX - 0.04 * faceW * tX + lx * horizScale;
-        const ny = haloY + ly + asymPitchDy(tY, -0.03, 0.03);
+        const ny = haloY + ly + asymPitchDy(tY, -0.025, 0.065);
         return [nx, ny];
       })
     );
@@ -865,11 +988,18 @@ function parentWarpFor(layer: Layer, indices: WarpIndices): number {
   if (sub === 'bunny_ear_r_depth' && indices.bunnyEarRDepth >= 0) return indices.bunnyEarRDepth;
   if (sub === 'human_ear_l' && indices.humanEarL >= 0) return indices.humanEarL;
   if (sub === 'human_ear_r' && indices.humanEarR >= 0) return indices.humanEarR;
-  if ((sub === 'nose_l' || sub === 'nose_r') && indices.nose3d >= 0) return indices.nose3d;
+  if ((sub === 'nose_l' || sub === 'nose_r' || role === 'nose') && indices.nose3d >= 0) return indices.nose3d;
+  if (sub === 'expr_eye_l' && indices.eyeL >= 0) return indices.eyeL;
+  if (sub === 'expr_eye_r' && indices.eyeR >= 0) return indices.eyeR;
+  if (sub === 'expr_mouth' && indices.mouth >= 0) return indices.mouth;
+  if (sub === 'expr_face') return indices.depthFace;
   if (sub === 'hair_cast_shadow') return indices.depthFace;
   if (sub === 'hair_crown' && indices.hairCrown >= 0) return indices.hairCrown;
-  if ((sub === 'side_hair_l' || sub === 'hairpin_l') && indices.sideHairL >= 0) return indices.sideHairL;
-  if ((sub === 'side_hair_r' || sub === 'hairpin_r') && indices.sideHairR >= 0) return indices.sideHairR;
+  if (sub === 'hairpin_l' && indices.hairpinL >= 0) return indices.hairpinL;
+  if (sub === 'hairpin_r' && indices.hairpinR >= 0) return indices.hairpinR;
+  if ((sub === 'side_hair_l' || sub === 'hairpin_l' || sub === 'hairpin_l_shadow') && indices.sideHairL >= 0) return indices.sideHairL;
+  if ((sub === 'side_hair_r' || sub === 'hairpin_r' || sub === 'hairpin_r_shadow') && indices.sideHairR >= 0) return indices.sideHairR;
+  if (sub === 'headpiece_shadow') return indices.depthFront;
   if (sub === 'headpiece' && indices.headpiece >= 0) return indices.headpiece;
   if (sub === 'hair_thickness' && indices.frontThickness >= 0) return indices.frontThickness;
   if (sub === 'halo' && indices.halo >= 0) return indices.halo;
@@ -971,9 +1101,29 @@ export function buildRuntimeRig(
   const earLPhys = makeParam('EarL');
   const earRPhys = makeParam('EarR');
   const eyePhysics = makeParam('EyePhysics');
+  const toggleParamMap = new Map<string, Parameter>();
+  const ensureToggleParam = (rawId: string, defaultVal = 0): Parameter => {
+    const id = rawId.startsWith('Param') ? rawId : `Param${rawId}`;
+    let p = toggleParamMap.get(id);
+    if (!p) {
+      p = makeParam(id.slice(5), [0, 1], defaultVal);
+      toggleParamMap.set(id, p);
+    }
+    return p;
+  };
+  for (const layer of layers) {
+    if (layer.part.toggleParam) {
+      ensureToggleParam(layer.part.toggleParam, layer.part.toggleDefault ?? 0);
+    }
+    for (const hideId of layer.part.hideOnToggleParams ?? []) {
+      ensureToggleParam(hideId, 0);
+    }
+  }
+
   const order = [
     ...head, blink.L, blink.R, ...gaze, brows.L, brows.R, ...mouth, ...torso, breath,
     front, frontY, sideHair, back, backY, earLPhys, earRPhys, eyePhysics,
+    ...toggleParamMap.values(),
   ];
 
   const headBaseIndex = layers.findIndex((l) => (l.view ?? 'front') === 'front' && l.part.role === 'head_base');
@@ -1209,15 +1359,18 @@ export function buildRuntimeRig(
       const scleraIdx = layers.findIndex((item) => (item.view ?? 'front') === view && item.part.role === scleraRole);
       const isClippedInner = role.startsWith('eye_iris') || role.startsWith('eye_highlight_inner');
       const closed = layers.find((item) => (item.view ?? 'front') === view && item.part.role === 'eye_closed' && item.side === eye);
-      const lid = closed ? (closed.top + closed.bottom) / 2 : cy + 0.21 * h;
-      const gazeMul = role.startsWith('eye_highlight_inner') ? 0.16 : role.startsWith('eye_iris') ? 0.11 : 0;
+      const eyeLm = isViewerLeft ? lm.leftEye : lm.rightEye;
+      const lid = closed ? (closed.top + closed.bottom) / 2 : (eyeLm.y + 0.16 * eyeLm.h) * height;
+      const eyeW = Math.max(w, eyeLm.w * width);
+      const eyeH = Math.max(h, eyeLm.h * height);
+      const gazeMul = role.startsWith('eye_highlight_inner') ? 0.15 : role.startsWith('eye_iris') ? 0.10 : 0;
       return {
         axes: isClippedInner ? [blink[eye], ...gaze] : [blink[eye]],
         mask: isClippedInner && scleraIdx >= 0 ? scleraIdx : -1,
         opacity: (open) => (closed ? ramp(open, 0.1, 0.22) : 1),
         move: (x, y, open, gx = 0, gy = 0) => [
-          x + w * gazeMul * gx,
-          lid + (y - lid) * (0.06 + 0.94 * open) - h * gazeMul * gy,
+          x + eyeW * gazeMul * gx,
+          lid + (y - lid) * (0.06 + 0.94 * open) - eyeH * gazeMul * gy,
         ],
       };
     }
@@ -1232,22 +1385,26 @@ export function buildRuntimeRig(
     ) {
       const cavityIdx = layers.findIndex((item) => (item.view ?? 'front') === view && item.part.role === 'mouth_cavity');
       const isInner = role === 'mouth_teeth' || role === 'mouth_tongue';
+      const mCx = lm.mouth.x * width;
+      const mCy = lm.mouth.y * height;
+      const mW = Math.max(w, lm.mouth.w * width);
+      const mH = Math.max(h, lm.mouth.h * height);
       return {
         axes: mouth,
         mask: isInner && cavityIdx >= 0 ? cavityIdx : -1,
         opacity: (open) =>
           role === 'mouth_lip_upper' || role === 'mouth_lip_lower' ? 1 : ramp(open, 0.055, 0.15),
         move: (x, y, open, smile) => {
-          const edge = Math.min(1, ((x - cx) / Math.max(1, w / 2)) ** 2);
+          const edge = Math.min(1, ((x - mCx) / Math.max(1, mW / 2)) ** 2);
           if (role === 'mouth_teeth') {
-            return [cx + (x - cx) * (0.85 + 0.15 * smile), y - 0.06 * h * open];
+            return [mCx + (x - mCx) * (0.85 + 0.15 * smile), mCy + (y - mCy) * (0.12 + 0.88 * open) - 0.06 * mH * open];
           }
           if (role === 'mouth_tongue') {
-            return [cx + (x - cx) * (0.8 + 0.2 * open), y + 0.12 * h * open - 0.05 * h * smile];
+            return [mCx + (x - mCx) * (0.8 + 0.2 * open), mCy + (y - mCy) * (0.12 + 0.88 * open) + 0.10 * mH * open - 0.05 * mH * smile];
           }
           return [
-            cx + (x - cx) * (0.68 + 0.32 * open + 0.2 * smile),
-            cy - 0.08 * h * (1 - open) + (y - cy) * (0.08 + 0.92 * open) - 0.1 * h * smile * edge,
+            mCx + (x - mCx) * (0.68 + 0.32 * open + 0.2 * smile),
+            mCy - 0.08 * mH * (1 - open) + (y - mCy) * (0.08 + 0.92 * open) - 0.1 * mH * smile * edge,
           ];
         },
       };
@@ -1399,9 +1556,49 @@ export function buildRuntimeRig(
     { angleX, angleY, angleZ, torso, breath, eyePhysics: isRealPortrait ? eyePhysics : undefined }
   );
 
+  const wrapToggleBinding = (layer: Layer, base: Binding): Binding => {
+    const showId = layer.part.toggleParam
+      ? layer.part.toggleParam.startsWith('Param')
+        ? layer.part.toggleParam
+        : `Param${layer.part.toggleParam}`
+      : null;
+    const hideIds = (layer.part.hideOnToggleParams ?? []).map((id) => (id.startsWith('Param') ? id : `Param${id}`));
+    const extraParams: Parameter[] = [];
+    if (showId) {
+      const p = toggleParamMap.get(showId);
+      if (p && !base.axes.includes(p)) extraParams.push(p);
+    }
+    for (const hid of hideIds) {
+      const p = toggleParamMap.get(hid);
+      if (p && !base.axes.includes(p) && !extraParams.includes(p)) extraParams.push(p);
+    }
+    if (!extraParams.length) return base;
+    extraParams.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    const baseLen = base.axes.length;
+    const axes = [...base.axes, ...extraParams];
+    const showIdx = showId ? extraParams.findIndex((p) => p.id === showId) : -1;
+    const hideIndices = hideIds
+      .map((hid) => extraParams.findIndex((p) => p.id === hid))
+      .filter((i) => i >= 0);
+    return {
+      ...base,
+      axes,
+      move: (x, y, ...values) => base.move(x, y, ...values.slice(0, baseLen)),
+      opacity: (...values) => {
+        let op = base.opacity ? base.opacity(...values.slice(0, baseLen)) : 1;
+        if (showIdx >= 0) op *= Math.max(0, Math.min(1, values[baseLen + showIdx] ?? 0));
+        for (const hi of hideIndices) {
+          op *= 1 - Math.max(0, Math.min(1, values[baseLen + hi] ?? 0));
+        }
+        return op;
+      },
+      drawOrder: base.drawOrder ? (...values) => base.drawOrder!(...values.slice(0, baseLen)) : undefined,
+    };
+  };
+
   const meshes: ArtMesh[] = tiles.map(({ layer, page, x, y, width: tw, height: th }, index) => {
     const { part, left, top, right, bottom } = layer;
-    const binding = bindingFor(layer, index);
+    const binding = wrapToggleBinding(layer, bindingFor(layer, index));
     for (let k = 1; k < binding.axes.length; k++) {
       if (order.indexOf(binding.axes[k - 1]) >= order.indexOf(binding.axes[k])) {
         throw new Error(`Invalid parameter binding order on mesh ${part.role}`);
@@ -1442,7 +1639,13 @@ export function buildRuntimeRig(
     const id = `${index}_${label}${layer.side ?? ''}${subTag}${viewTag}`;
     const subKind = subpartKindOf(layer);
     const blendMode: 'normal' | 'additive' | 'multiply' =
-      subKind === 'hair_cast_shadow' ? 'multiply' : 'normal';
+      part.blendMode ??
+      (subKind === 'hair_cast_shadow' ||
+      subKind === 'headpiece_shadow' ||
+      subKind === 'hairpin_l_shadow' ||
+      subKind === 'hairpin_r_shadow'
+        ? 'multiply'
+        : 'normal');
     return {
       id,
       parent: parentWarpFor(layer, warpIndices),

@@ -18,6 +18,11 @@ interface ManifestPart {
   physicsWeight?: number;
   followHead?: number;
   pivot?: { x: number; y: number };
+  blendMode?: 'normal' | 'additive' | 'multiply';
+  toggleParam?: string;
+  toggleLabel?: string;
+  toggleDefault?: number;
+  hideOnToggleParams?: string[];
 }
 
 function resampleRgbaBilinear(
@@ -182,6 +187,11 @@ export async function convertRigToCubismPackage(
     physicsWeight: meta.physicsWeight,
     followHead: meta.followHead,
     pivot: meta.pivot,
+    blendMode: meta.blendMode,
+    toggleParam: meta.toggleParam,
+    toggleLabel: meta.toggleLabel,
+    toggleDefault: meta.toggleDefault,
+    hideOnToggleParams: meta.hideOnToggleParams,
     view: 'front',
   }));
 
